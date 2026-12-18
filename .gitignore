@@ -42,3 +42,33 @@ example
 /ios
 /android
 .idea/
+
+# Environment variables
+.env
+.env.*
+!.env.example
+
+# Backend secrets
+supabase/.env
+supabase/.env.*
+supabase/.temp/
+
+# IntelliJ IDEA
+*.iml
+
+# Native build artifacts
+*.apk
+*.aab
+*.ipa
+
+# Credentials
+*.keystore
+
+# Logs
+*.log
+
+# Operating system
+Thumbs.db
+
+# Test outputs
+coverage/
