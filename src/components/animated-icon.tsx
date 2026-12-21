@@ -1,6 +1,6 @@
 import { Image } from 'expo-image';
 import * as SplashScreen from 'expo-splash-screen';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Dimensions, StyleSheet, View } from 'react-native';
 import Animated, { Easing, Keyframe } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
@@ -8,9 +8,28 @@ import { scheduleOnRN } from 'react-native-worklets';
 const INITIAL_SCALE_FACTOR = Dimensions.get('screen').height / 90;
 const DURATION = 600;
 
-export function AnimatedSplashOverlay() {
+export interface AnimatedSplashOverlayProps {
+  isReady?: boolean;
+}
+
+export function AnimatedSplashOverlay({ isReady = true }: AnimatedSplashOverlayProps) {
+  const [hasLayout, setHasLayout] = useState(false);
   const [animate, setAnimate] = useState(false);
   const [visible, setVisible] = useState(true);
+
+  useEffect(() => {
+    if (!hasLayout || !isReady || animate) {
+      return;
+    }
+
+    SplashScreen.hideAsync()
+      .catch(() => {
+        // Ignore if native splash screen was already hidden
+      })
+      .finally(() => {
+        setAnimate(true);
+      });
+  }, [hasLayout, isReady, animate]);
 
   if (!visible) return null;
 
@@ -49,9 +68,7 @@ export function AnimatedSplashOverlay() {
   ) : (
     <View
       onLayout={() => {
-        SplashScreen.hideAsync().finally(() => {
-          setAnimate(true);
-        });
+        setHasLayout(true);
       }}
       style={styles.splashOverlay}>
       {image}
