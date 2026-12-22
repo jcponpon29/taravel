@@ -48,6 +48,153 @@ export type ProfileUpdate = {
   updated_at?: string;
 };
 
+export type TripCoverTheme = 'sky' | 'lagoon' | 'sunset' | 'blossom' | 'sand' | 'forest';
+
+export type TripMemberRole = 'owner' | 'editor' | 'viewer';
+
+export type ItineraryCategory =
+  | 'flight'
+  | 'stay'
+  | 'food'
+  | 'activity'
+  | 'transport'
+  | 'sightseeing'
+  | 'shopping'
+  | 'other';
+
+export type Trip = {
+  id: string;
+  owner_id: string;
+  title: string;
+  destination: string;
+  destination_region: string | null;
+  destination_country: string | null;
+  start_date: string;
+  end_date: string;
+  cover_theme: TripCoverTheme;
+  cover_emoji: string;
+  currency: string;
+  travelers_count: number;
+  notes: string | null;
+  version: number;
+  deleted_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type TripInsert = {
+  id?: string;
+  owner_id: string;
+  title: string;
+  destination: string;
+  destination_region?: string | null;
+  destination_country?: string | null;
+  start_date: string;
+  end_date: string;
+  cover_theme?: TripCoverTheme;
+  cover_emoji?: string;
+  currency?: string;
+  travelers_count?: number;
+  notes?: string | null;
+  version?: number;
+  deleted_at?: string | null;
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type TripUpdate = {
+  title?: string;
+  destination?: string;
+  destination_region?: string | null;
+  destination_country?: string | null;
+  start_date?: string;
+  end_date?: string;
+  cover_theme?: TripCoverTheme;
+  cover_emoji?: string;
+  currency?: string;
+  travelers_count?: number;
+  notes?: string | null;
+  version?: number;
+  deleted_at?: string | null;
+  updated_at?: string;
+};
+
+export type TripMember = {
+  id: string;
+  trip_id: string;
+  user_id: string;
+  role: TripMemberRole;
+  joined_at: string;
+};
+
+export type TripMemberInsert = {
+  id?: string;
+  trip_id: string;
+  user_id: string;
+  role?: TripMemberRole;
+  joined_at?: string;
+};
+
+export type TripMemberUpdate = {
+  role?: TripMemberRole;
+};
+
+export type ItineraryItem = {
+  id: string;
+  trip_id: string;
+  created_by: string;
+  day_date: string | null;
+  start_time: string | null;
+  title: string;
+  category: ItineraryCategory;
+  location_name: string | null;
+  notes: string | null;
+  estimated_cost: number | null;
+  booking_ref: string | null;
+  is_completed: boolean;
+  sort_order: number;
+  version: number;
+  deleted_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type ItineraryItemInsert = {
+  id?: string;
+  trip_id: string;
+  created_by: string;
+  day_date?: string | null;
+  start_time?: string | null;
+  title: string;
+  category?: ItineraryCategory;
+  location_name?: string | null;
+  notes?: string | null;
+  estimated_cost?: number | null;
+  booking_ref?: string | null;
+  is_completed?: boolean;
+  sort_order?: number;
+  version?: number;
+  deleted_at?: string | null;
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type ItineraryItemUpdate = {
+  day_date?: string | null;
+  start_time?: string | null;
+  title?: string;
+  category?: ItineraryCategory;
+  location_name?: string | null;
+  notes?: string | null;
+  estimated_cost?: number | null;
+  booking_ref?: string | null;
+  is_completed?: boolean;
+  sort_order?: number;
+  version?: number;
+  deleted_at?: string | null;
+  updated_at?: string;
+};
+
 export type Database = {
   public: {
     Tables: {
@@ -57,9 +204,54 @@ export type Database = {
         Update: ProfileUpdate;
         Relationships: [];
       };
+      trips: {
+        Row: Trip;
+        Insert: TripInsert;
+        Update: TripUpdate;
+        Relationships: [];
+      };
+      trip_members: {
+        Row: TripMember;
+        Insert: TripMemberInsert;
+        Update: TripMemberUpdate;
+        Relationships: [
+          {
+            foreignKeyName: 'trip_members_trip_id_fkey';
+            columns: ['trip_id'];
+            isOneToOne: false;
+            referencedRelation: 'trips';
+            referencedColumns: ['id'];
+          },
+        ];
+      };
+      itinerary_items: {
+        Row: ItineraryItem;
+        Insert: ItineraryItemInsert;
+        Update: ItineraryItemUpdate;
+        Relationships: [
+          {
+            foreignKeyName: 'itinerary_items_trip_id_fkey';
+            columns: ['trip_id'];
+            isOneToOne: false;
+            referencedRelation: 'trips';
+            referencedColumns: ['id'];
+          },
+        ];
+      };
     };
     Views: Record<string, never>;
-    Functions: Record<string, never>;
+    Functions: {
+      shift_trip_dates: {
+        Args: {
+          p_trip_id: string;
+          p_new_start_date: string;
+          p_new_end_date: string;
+          p_shift_items?: boolean;
+          p_overflow_strategy?: string;
+        };
+        Returns: Trip;
+      };
+    };
     Enums: Record<string, never>;
     CompositeTypes: Record<string, never>;
   };
