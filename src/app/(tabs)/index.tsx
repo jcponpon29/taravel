@@ -20,6 +20,7 @@ import { BottomTabInset, MaxContentWidth, Spacing } from '@/constants/theme';
 import { syncTravelDataNow } from '@/database/sync-engine';
 import { SkyBackdrop } from '@/features/auth/components/sky-backdrop';
 import { useProfileQuery } from '@/features/profile/hooks/use-profile';
+import { ConflictAlertBanner } from '@/features/sync/components/conflict-alert-banner';
 import { ActiveTripHero } from '@/features/trips/components/active-trip-hero';
 import { SyncStatusPill } from '@/features/trips/components/sync-status-pill';
 import { TripStickyCard } from '@/features/trips/components/trip-sticky-card';
@@ -192,6 +193,8 @@ export default function TripsDashboardScreen() {
             </View>
 
             <OfflineBanner message="You are offline. Your trips and itineraries stay fully editable and sync automatically." />
+
+            <ConflictAlertBanner />
 
             {/* Featured ongoing / next trip hero */}
             {featuredTrip && dashboardFilter === 'all' && !searchQuery.trim() && (

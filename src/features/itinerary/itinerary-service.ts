@@ -1,3 +1,4 @@
+import { extractItinerarySnapshotJson } from '@/database/conflict-resolver';
 import {
   localTravelStore,
   type LocalItineraryItemRecord,
@@ -95,6 +96,9 @@ export async function updateItineraryItemOfflineFirst(
     version: existing.version + 1,
     updated_at: now,
     sync_status: 'pending',
+    base_snapshot_json:
+      existing.base_snapshot_json ??
+      (existing.sync_status === 'synced' ? extractItinerarySnapshotJson(existing) : null),
   };
 
   await localTravelStore.upsertItineraryItem(updated);
@@ -106,6 +110,7 @@ export async function updateItineraryItemOfflineFirst(
     operation: 'upsert',
     payload_json: JSON.stringify(updated),
     idempotency_key: generateUuid(),
+    base_version: existing.sync_status === 'synced' ? existing.version : null,
     created_at: now,
     updated_at: now,
   });
@@ -130,6 +135,9 @@ export async function toggleItineraryItemOfflineFirst(
     version: existing.version + 1,
     updated_at: now,
     sync_status: 'pending',
+    base_snapshot_json:
+      existing.base_snapshot_json ??
+      (existing.sync_status === 'synced' ? extractItinerarySnapshotJson(existing) : null),
   };
 
   await localTravelStore.upsertItineraryItem(updated);
@@ -141,6 +149,7 @@ export async function toggleItineraryItemOfflineFirst(
     operation: 'upsert',
     payload_json: JSON.stringify(updated),
     idempotency_key: generateUuid(),
+    base_version: existing.sync_status === 'synced' ? existing.version : null,
     created_at: now,
     updated_at: now,
   });
@@ -170,6 +179,9 @@ export async function moveItineraryItemDayOfflineFirst(
     version: existing.version + 1,
     updated_at: now,
     sync_status: 'pending',
+    base_snapshot_json:
+      existing.base_snapshot_json ??
+      (existing.sync_status === 'synced' ? extractItinerarySnapshotJson(existing) : null),
   };
 
   await localTravelStore.upsertItineraryItem(updated);
@@ -181,6 +193,7 @@ export async function moveItineraryItemDayOfflineFirst(
     operation: 'upsert',
     payload_json: JSON.stringify(updated),
     idempotency_key: generateUuid(),
+    base_version: existing.sync_status === 'synced' ? existing.version : null,
     created_at: now,
     updated_at: now,
   });
@@ -203,17 +216,22 @@ export async function reorderItineraryItemsOfflineFirst(
   const now = new Date().toISOString();
 
   const changed: LocalItineraryItemRecord[] = [];
+  const baseVersions = new Map<string, number | null>();
   for (const item of existing) {
     const nextOrder = orderMap.get(item.id);
     if (nextOrder === undefined || nextOrder === item.sort_order) {
       continue;
     }
+    baseVersions.set(item.id, item.sync_status === 'synced' ? item.version : null);
     changed.push({
       ...item,
       sort_order: nextOrder,
       version: item.version + 1,
       updated_at: now,
       sync_status: 'pending',
+      base_snapshot_json:
+        item.base_snapshot_json ??
+        (item.sync_status === 'synced' ? extractItinerarySnapshotJson(item) : null),
     });
   }
 
@@ -231,6 +249,7 @@ export async function reorderItineraryItemsOfflineFirst(
       operation: 'upsert',
       payload_json: JSON.stringify(record),
       idempotency_key: generateUuid(),
+      base_version: baseVersions.get(record.id) ?? null,
       created_at: now,
       updated_at: now,
     });
@@ -256,9 +275,19 @@ export async function deleteItineraryItemOfflineFirst(
     version: existing.version + 1,
     updated_at: now,
     sync_status: 'pending',
+    base_snapshot_json:
+      existing.base_snapshot_json ??
+      (existing.sync_status === 'synced' ? extractItinerarySnapshotJson(existing) : null),
   };
 
   await localTravelStore.upsertItineraryItem(tombstone);
+  await localTravelStore.resolveOpenConflictsForEntity(
+    userId,
+    'itinerary_item',
+    tombstone.id,
+    'keep_local',
+    now
+  );
   await localTravelStore.enqueueOutbox({
     id: generateUuid(),
     user_id: userId,
@@ -267,6 +296,7 @@ export async function deleteItineraryItemOfflineFirst(
     operation: 'delete',
     payload_json: JSON.stringify(tombstone),
     idempotency_key: generateUuid(),
+    base_version: existing.sync_status === 'synced' ? existing.version : null,
     created_at: now,
     updated_at: now,
   });

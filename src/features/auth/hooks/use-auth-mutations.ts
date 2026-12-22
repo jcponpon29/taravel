@@ -22,6 +22,7 @@ function assertOnline(actionLabel: string): void {
 
 export function useSignInMutation() {
   return useMutation({
+    networkMode: 'always',
     mutationFn: async (values: LoginFormValues) => {
       assertOnline('sign in');
       return signInWithEmail(values);
@@ -31,6 +32,7 @@ export function useSignInMutation() {
 
 export function useGoogleSignInMutation() {
   return useMutation({
+    networkMode: 'always',
     mutationFn: async () => {
       assertOnline('sign in with Google');
       const result = await signInWithGoogle();
@@ -58,6 +60,7 @@ export function useGoogleSignInMutation() {
 
 export function useSignUpMutation() {
   return useMutation({
+    networkMode: 'always',
     mutationFn: async (values: RegisterFormValues) => {
       assertOnline('create an account');
       const onboardingDraft = useAuthStore.getState().onboardingDraft;
@@ -68,6 +71,7 @@ export function useSignUpMutation() {
 
 export function useForgotPasswordMutation() {
   return useMutation({
+    networkMode: 'always',
     mutationFn: async (email: string) => {
       assertOnline('reset your password');
       await requestPasswordReset(email);
@@ -79,6 +83,7 @@ export function useUpdatePasswordMutation() {
   const setPasswordRecovery = useAuthStore((state) => state.setPasswordRecovery);
 
   return useMutation({
+    networkMode: 'always',
     mutationFn: async (newPassword: string) => {
       assertOnline('update your password');
       await updatePassword(newPassword);
@@ -93,6 +98,7 @@ export function useSignOutMutation() {
   const setSession = useAuthStore((state) => state.setSession);
 
   return useMutation({
+    networkMode: 'always',
     mutationFn: async () => {
       try {
         await signOut();

@@ -1,0 +1,85 @@
+# PowerSync Sync Streams (Edition 3) for Taravel
+# Partitioned strictly by authenticated user_id (`auth.user_id()`) so tens of thousands
+# of concurrent travelers only receive their own + shared trips with bounded stream sizes.
+#
+# Deploy via PowerSync Dashboard (Sync Streams) or CLI (`powersync deploy sync-config`).
+
+config:
+  edition: 3
+
+streams:
+  # Stream 1: Membership records for the authenticated user (used to authorize shared trips)
+  user_memberships:
+    auto_subscribe: true
+    query: |
+      SELECT
+        id,
+        trip_id,
+        user_id,
+        role,
+        joined_at
+      FROM trip_members
+      WHERE user_id = auth.user_id()
+
+  # Stream 2: Trips owned by or shared with the authenticated user (per-trip partitioning scales
+  # cleanly to collaborative trips with multiple concurrent editors without cross-user fanout)
+  user_trips:
+    auto_subscribe: true
+    with:
+      owned_trip_ids: SELECT id FROM trips WHERE owner_id = auth.user_id()
+      member_trip_ids: SELECT trip_id FROM trip_members WHERE user_id = auth.user_id()
+    queries:
+      - |
+        SELECT
+          id,
+          owner_id,
+          title,
+          destination,
+          destination_region,
+          destination_country,
+          start_date,
+          end_date,
+          cover_theme,
+          cover_emoji,
+          currency,
+          travelers_count,
+          notes,
+          version,
+          deleted_at,
+          created_at,
+          updated_at
+        FROM trips
+        WHERE owner_id = auth.user_id()
+           OR id IN member_trip_ids
+      - |
+        SELECT
+          id,
+          trip_id,
+          user_id,
+          role,
+          joined_at
+        FROM trip_members
+        WHERE trip_id IN owned_trip_ids
+           OR trip_id IN member_trip_ids
+      - |
+        SELECT
+          id,
+          trip_id,
+          created_by,
+          day_date,
+          start_time,
+          title,
+          category,
+          location_name,
+          notes,
+          estimated_cost,
+          booking_ref,
+          is_completed,
+          sort_order,
+          version,
+          deleted_at,
+          created_at,
+          updated_at
+        FROM itinerary_items
+        WHERE trip_id IN owned_trip_ids
+           OR trip_id IN member_trip_ids

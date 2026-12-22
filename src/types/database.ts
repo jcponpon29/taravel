@@ -195,6 +195,18 @@ export type ItineraryItemUpdate = {
   updated_at?: string;
 };
 
+export type VersionedTripUpsertResult = {
+  status: 'applied' | 'conflict';
+  trip: Trip;
+  server_version: number;
+};
+
+export type VersionedItineraryUpsertResult = {
+  status: 'applied' | 'conflict';
+  item: ItineraryItem;
+  server_version: number;
+};
+
 export type Database = {
   public: {
     Tables: {
@@ -250,6 +262,22 @@ export type Database = {
           p_overflow_strategy?: string;
         };
         Returns: Trip;
+      };
+      upsert_trip_versioned: {
+        Args: {
+          p_payload: Record<string, unknown>;
+          p_expected_version?: number | null;
+          p_idempotency_key?: string | null;
+        };
+        Returns: VersionedTripUpsertResult;
+      };
+      upsert_itinerary_item_versioned: {
+        Args: {
+          p_payload: Record<string, unknown>;
+          p_expected_version?: number | null;
+          p_idempotency_key?: string | null;
+        };
+        Returns: VersionedItineraryUpsertResult;
       };
     };
     Enums: Record<string, never>;

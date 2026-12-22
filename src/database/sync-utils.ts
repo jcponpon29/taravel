@@ -12,6 +12,7 @@ export interface OutboxMutation {
   operation: SyncOperationType;
   payload_json: string;
   idempotency_key: string;
+  base_version: number | null;
   attempts: number;
   next_retry_at: number;
   last_error: string | null;
@@ -40,6 +41,19 @@ export const SYNC_PUSH_BATCH_SIZE = 25;
 export const SYNC_PULL_PAGE_SIZE = 100;
 export const SYNC_MAX_RETRIES = 8;
 export const SYNC_DELTA_OVERLAP_MS = 5_000;
+
+/**
+ * Spreads reconnect sync bursts across a jitter window so tens of thousands of travelers
+ * exiting airplane mode or a tunnel don't thundering-herd Supabase simultaneously.
+ */
+export function computeReconnectJitterMs(
+  randomFraction: number = Math.random(),
+  minMs = 300,
+  maxMs = 1_800
+): number {
+  const clamped = Math.max(0, Math.min(randomFraction, 1));
+  return Math.round(minMs + clamped * Math.max(0, maxMs - minMs));
+}
 
 /**
  * Full-jitter exponential backoff prevents thundering-herd spikes when
@@ -72,19 +86,39 @@ export function chunkArray<T>(items: readonly T[], chunkSize: number): T[][] {
 /**
  * Coalesces a new mutation against an existing pending outbox mutation for the same entity
  * to minimize write amplification on Supabase under high concurrency.
+ * Preserves the original `base_version` ancestor across chained offline edits unless the
+ * incoming mutation explicitly resets it (e.g., after conflict resolution).
  */
 export function coalesceOutboxMutation(
   existing: OutboxMutation | null,
-  incoming: Omit<OutboxMutation, 'attempts' | 'next_retry_at' | 'last_error'>
+  incoming: Omit<OutboxMutation, 'attempts' | 'next_retry_at' | 'last_error' | 'base_version'> & {
+    base_version?: number | null;
+    override_base_version?: boolean;
+  }
 ): OutboxMutation {
+  const incomingBaseVersion = incoming.base_version ?? null;
+
   if (!existing) {
     return {
-      ...incoming,
+      id: incoming.id,
+      user_id: incoming.user_id,
+      entity_type: incoming.entity_type,
+      entity_id: incoming.entity_id,
+      operation: incoming.operation,
+      payload_json: incoming.payload_json,
+      idempotency_key: incoming.idempotency_key,
+      base_version: incomingBaseVersion,
       attempts: 0,
       next_retry_at: 0,
       last_error: null,
+      created_at: incoming.created_at,
+      updated_at: incoming.updated_at,
     };
   }
+
+  const preservedBaseVersion = incoming.override_base_version
+    ? incomingBaseVersion
+    : (existing.base_version ?? incomingBaseVersion);
 
   // Deleting an entity supersedes any prior queued upsert or date shift
   if (incoming.operation === 'delete') {
@@ -93,6 +127,7 @@ export function coalesceOutboxMutation(
       operation: 'delete',
       payload_json: incoming.payload_json,
       idempotency_key: incoming.idempotency_key,
+      base_version: preservedBaseVersion,
       attempts: 0,
       next_retry_at: 0,
       last_error: null,
@@ -106,6 +141,7 @@ export function coalesceOutboxMutation(
     operation: incoming.operation,
     payload_json: incoming.payload_json,
     idempotency_key: incoming.idempotency_key,
+    base_version: preservedBaseVersion,
     attempts: 0,
     next_retry_at: 0,
     last_error: null,
@@ -196,4 +232,21 @@ export function isRetryableSyncError(error: unknown): boolean {
   }
 
   return true;
+}
+
+/**
+ * Detects when an optional versioned RPC (`upsert_trip_versioned`, `upsert_itinerary_item_versioned`)
+ * has not yet been deployed to the remote Supabase instance so the sync engine can gracefully
+ * fall back to standard table upserts without dropping user edits.
+ */
+export function isRpcMissingError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') {
+    return false;
+  }
+  const code = (error as { code?: unknown }).code;
+  const message = String((error as { message?: unknown }).message ?? '').toLowerCase();
+  if (code === 'PGRST202' || code === '42883') {
+    return true;
+  }
+  return message.includes('could not find the function') || message.includes('does not exist');
 }

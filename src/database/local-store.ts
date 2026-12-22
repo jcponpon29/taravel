@@ -1,6 +1,16 @@
 import { requireOptionalNativeModule } from 'expo';
 import { Platform } from 'react-native';
 
+import type {
+  ConflictEntityType,
+  ConflictResolutionStrategy,
+  SyncConflictRecord,
+} from '@/database/conflict-resolver';
+import {
+  CURRENT_SQLITE_SCHEMA_VERSION,
+  runSqliteMigrations,
+  type SqliteMigratorDb,
+} from '@/database/sqlite-migrations';
 import {
   coalesceOutboxMutation,
   type OutboxMutation,
@@ -8,14 +18,16 @@ import {
   type SyncOperationType,
   type SyncStatus,
 } from '@/database/sync-utils';
-import type { ItineraryItem, Trip } from '@/types/database';
+import type { ItineraryItem, Trip, TripMember } from '@/types/database';
 
 export interface LocalTripRecord extends Trip {
   sync_status: SyncStatus;
+  base_snapshot_json?: string | null;
 }
 
 export interface LocalItineraryItemRecord extends ItineraryItem {
   sync_status: SyncStatus;
+  base_snapshot_json?: string | null;
 }
 
 export interface EnqueueOutboxInput {
@@ -26,15 +38,25 @@ export interface EnqueueOutboxInput {
   operation: SyncOperationType;
   payload_json: string;
   idempotency_key: string;
+  base_version?: number | null;
+  override_base_version?: boolean;
   created_at: string;
   updated_at: string;
 }
 
-interface SqliteDbLike {
-  execAsync(source: string): Promise<void>;
+export interface LocalStorageDiagnostics {
+  engine: 'expo-sqlite' | 'web-storage';
+  walEnabled: boolean;
+  schemaVersion: number;
+  cachedTripsCount: number;
+  cachedStopsCount: number;
+  pendingMutationsCount: number;
+  failedMutationsCount: number;
+  openConflictsCount: number;
+}
+
+interface SqliteDbLike extends SqliteMigratorDb {
   runAsync(source: string, ...params: (string | number | null)[]): Promise<unknown>;
-  getFirstAsync<T>(source: string, ...params: (string | number | null)[]): Promise<T | null>;
-  getAllAsync<T>(source: string, ...params: (string | number | null)[]): Promise<T[]>;
   withTransactionAsync(task: () => Promise<void>): Promise<void>;
 }
 
@@ -57,6 +79,7 @@ interface LocalTripRow {
   created_at: string;
   updated_at: string;
   sync_status: SyncStatus;
+  base_snapshot_json: string | null;
 }
 
 interface LocalItineraryRow {
@@ -78,6 +101,11 @@ interface LocalItineraryRow {
   created_at: string;
   updated_at: string;
   sync_status: SyncStatus;
+  base_snapshot_json: string | null;
+}
+
+interface OutboxRow extends Omit<OutboxMutation, 'base_version'> {
+  base_version: number | null | undefined;
 }
 
 export interface LocalTravelStore {
@@ -85,6 +113,8 @@ export interface LocalTravelStore {
   getTrip(userId: string, tripId: string): Promise<LocalTripRecord | null>;
   upsertTrip(record: LocalTripRecord): Promise<void>;
   upsertTripsBatch(records: readonly LocalTripRecord[]): Promise<void>;
+  listTripMembers(tripId: string): Promise<TripMember[]>;
+  upsertTripMembersBatch(members: readonly TripMember[]): Promise<void>;
   listItineraryItems(tripId: string): Promise<LocalItineraryItemRecord[]>;
   listAllItineraryItemsForUser(userId: string): Promise<LocalItineraryItemRecord[]>;
   getItineraryItem(itemId: string): Promise<LocalItineraryItemRecord | null>;
@@ -92,22 +122,48 @@ export interface LocalTravelStore {
   upsertItineraryItemsBatch(records: readonly LocalItineraryItemRecord[]): Promise<void>;
   enqueueOutbox(input: EnqueueOutboxInput): Promise<void>;
   getDueOutboxMutations(userId: string, nowMs: number, limit: number): Promise<OutboxMutation[]>;
+  listOutboxMutations(userId: string, limit?: number): Promise<OutboxMutation[]>;
+  retryAllOutboxMutations(userId: string): Promise<number>;
   countPendingOutbox(userId: string): Promise<number>;
   countConflicts(userId: string): Promise<number>;
   removeOutboxMutation(id: string): Promise<void>;
+  removeOutboxByEntity(
+    userId: string,
+    entityType: SyncEntityType,
+    entityId: string
+  ): Promise<void>;
   markOutboxRetry(id: string, attempts: number, nextRetryAt: number, lastError: string): Promise<void>;
+  listConflicts(userId: string, status?: 'open' | 'resolved' | 'all'): Promise<SyncConflictRecord[]>;
+  getConflict(conflictId: string): Promise<SyncConflictRecord | null>;
+  upsertConflict(record: SyncConflictRecord): Promise<void>;
+  markConflictResolved(
+    conflictId: string,
+    strategy: ConflictResolutionStrategy,
+    resolvedAt: string
+  ): Promise<void>;
+  resolveOpenConflictsForEntity(
+    userId: string,
+    entityType: ConflictEntityType,
+    entityId: string,
+    strategy: ConflictResolutionStrategy,
+    resolvedAt: string
+  ): Promise<void>;
+  pruneResolvedConflicts(olderThanIso: string): Promise<void>;
   getMetadata(key: string): Promise<string | null>;
   setMetadata(key: string, value: string): Promise<void>;
+  getStorageDiagnostics(userId: string): Promise<LocalStorageDiagnostics>;
 }
 
 const DB_NAME = 'taravel_offline_v1.db';
-const WEB_STORAGE_KEY = 'taravel.offline_store.v1';
+const WEB_STORAGE_KEY = 'taravel.offline_store.v2';
+const LEGACY_WEB_STORAGE_KEY = 'taravel.offline_store.v1';
 
 function rowToTrip(row: LocalTripRow): LocalTripRecord {
   return {
     ...row,
     travelers_count: Number(row.travelers_count) || 1,
     version: Number(row.version) || 1,
+    base_snapshot_json: row.base_snapshot_json ?? null,
   };
 }
 
@@ -118,99 +174,32 @@ function rowToItinerary(row: LocalItineraryRow): LocalItineraryItemRecord {
     sort_order: Number(row.sort_order) || 0,
     version: Number(row.version) || 1,
     estimated_cost: row.estimated_cost === null ? null : Number(row.estimated_cost),
+    base_snapshot_json: row.base_snapshot_json ?? null,
+  };
+}
+
+function rowToOutbox(row: OutboxRow): OutboxMutation {
+  return {
+    ...row,
+    base_version:
+      row.base_version === null || row.base_version === undefined
+        ? null
+        : Number(row.base_version),
+    attempts: Number(row.attempts) || 0,
+    next_retry_at: Number(row.next_retry_at) || 0,
   };
 }
 
 let sqliteDbPromise: Promise<SqliteDbLike> | null = null;
+let detectedSchemaVersion = CURRENT_SQLITE_SCHEMA_VERSION;
 
 async function getSqliteDb(): Promise<SqliteDbLike> {
   if (!sqliteDbPromise) {
     sqliteDbPromise = (async () => {
       const SQLite = await import('expo-sqlite');
-      const db = await SQLite.openDatabaseAsync(DB_NAME);
-
-      // WAL mode allows concurrent reads while background sync writes without UI jank
-      await db.execAsync(`
-        PRAGMA journal_mode = WAL;
-        PRAGMA synchronous = NORMAL;
-        PRAGMA foreign_keys = ON;
-
-        CREATE TABLE IF NOT EXISTS local_trips (
-          id TEXT PRIMARY KEY NOT NULL,
-          owner_id TEXT NOT NULL,
-          title TEXT NOT NULL,
-          destination TEXT NOT NULL,
-          destination_region TEXT,
-          destination_country TEXT,
-          start_date TEXT NOT NULL,
-          end_date TEXT NOT NULL,
-          cover_theme TEXT NOT NULL DEFAULT 'sky',
-          cover_emoji TEXT NOT NULL DEFAULT '✈️',
-          currency TEXT NOT NULL DEFAULT 'PHP',
-          travelers_count INTEGER NOT NULL DEFAULT 1,
-          notes TEXT,
-          version INTEGER NOT NULL DEFAULT 1,
-          deleted_at TEXT,
-          created_at TEXT NOT NULL,
-          updated_at TEXT NOT NULL,
-          sync_status TEXT NOT NULL DEFAULT 'synced'
-        );
-
-        CREATE INDEX IF NOT EXISTS local_trips_owner_start_idx
-          ON local_trips (owner_id, start_date DESC, id DESC);
-
-        CREATE TABLE IF NOT EXISTS local_itinerary_items (
-          id TEXT PRIMARY KEY NOT NULL,
-          trip_id TEXT NOT NULL,
-          created_by TEXT NOT NULL,
-          day_date TEXT,
-          start_time TEXT,
-          title TEXT NOT NULL,
-          category TEXT NOT NULL DEFAULT 'activity',
-          location_name TEXT,
-          notes TEXT,
-          estimated_cost REAL,
-          booking_ref TEXT,
-          is_completed INTEGER NOT NULL DEFAULT 0,
-          sort_order INTEGER NOT NULL DEFAULT 0,
-          version INTEGER NOT NULL DEFAULT 1,
-          deleted_at TEXT,
-          created_at TEXT NOT NULL,
-          updated_at TEXT NOT NULL,
-          sync_status TEXT NOT NULL DEFAULT 'synced'
-        );
-
-        CREATE INDEX IF NOT EXISTS local_itinerary_trip_day_idx
-          ON local_itinerary_items (trip_id, day_date ASC, sort_order ASC);
-
-        CREATE TABLE IF NOT EXISTS sync_outbox (
-          id TEXT PRIMARY KEY NOT NULL,
-          user_id TEXT NOT NULL,
-          entity_type TEXT NOT NULL,
-          entity_id TEXT NOT NULL,
-          operation TEXT NOT NULL,
-          payload_json TEXT NOT NULL,
-          idempotency_key TEXT NOT NULL,
-          attempts INTEGER NOT NULL DEFAULT 0,
-          next_retry_at INTEGER NOT NULL DEFAULT 0,
-          last_error TEXT,
-          created_at TEXT NOT NULL,
-          updated_at TEXT NOT NULL
-        );
-
-        CREATE UNIQUE INDEX IF NOT EXISTS sync_outbox_entity_unique_idx
-          ON sync_outbox (user_id, entity_type, entity_id);
-
-        CREATE INDEX IF NOT EXISTS sync_outbox_due_idx
-          ON sync_outbox (user_id, next_retry_at ASC, created_at ASC);
-
-        CREATE TABLE IF NOT EXISTS sync_metadata (
-          key TEXT PRIMARY KEY NOT NULL,
-          value TEXT NOT NULL
-        );
-      `);
-
-      return db as unknown as SqliteDbLike;
+      const db = (await SQLite.openDatabaseAsync(DB_NAME)) as unknown as SqliteDbLike;
+      detectedSchemaVersion = await runSqliteMigrations(db);
+      return db;
     })().catch((error) => {
       sqliteDbPromise = null;
       throw error;
@@ -224,9 +213,12 @@ class SqliteLocalTravelStore implements LocalTravelStore {
   async listTrips(userId: string): Promise<LocalTripRecord[]> {
     const db = await getSqliteDb();
     const rows = await db.getAllAsync<LocalTripRow>(
-      `SELECT * FROM local_trips
-       WHERE owner_id = ? AND deleted_at IS NULL
-       ORDER BY start_date ASC, created_at DESC`,
+      `SELECT DISTINCT t.* FROM local_trips t
+       LEFT JOIN local_trip_members m ON m.trip_id = t.id AND m.user_id = ?
+       WHERE (t.owner_id = ? OR m.user_id = ?) AND t.deleted_at IS NULL
+       ORDER BY t.start_date ASC, t.created_at DESC`,
+      userId,
+      userId,
       userId
     );
     return rows.map(rowToTrip);
@@ -235,8 +227,13 @@ class SqliteLocalTravelStore implements LocalTravelStore {
   async getTrip(userId: string, tripId: string): Promise<LocalTripRecord | null> {
     const db = await getSqliteDb();
     const row = await db.getFirstAsync<LocalTripRow>(
-      `SELECT * FROM local_trips WHERE id = ? AND owner_id = ?`,
+      `SELECT t.* FROM local_trips t
+       LEFT JOIN local_trip_members m ON m.trip_id = t.id AND m.user_id = ?
+       WHERE t.id = ? AND (t.owner_id = ? OR m.user_id = ?)
+       LIMIT 1`,
+      userId,
       tripId,
+      userId,
       userId
     );
     return row ? rowToTrip(row) : null;
@@ -248,8 +245,8 @@ class SqliteLocalTravelStore implements LocalTravelStore {
       `INSERT INTO local_trips (
         id, owner_id, title, destination, destination_region, destination_country,
         start_date, end_date, cover_theme, cover_emoji, currency, travelers_count,
-        notes, version, deleted_at, created_at, updated_at, sync_status
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        notes, version, deleted_at, created_at, updated_at, sync_status, base_snapshot_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         title = excluded.title,
         destination = excluded.destination,
@@ -265,7 +262,8 @@ class SqliteLocalTravelStore implements LocalTravelStore {
         version = excluded.version,
         deleted_at = excluded.deleted_at,
         updated_at = excluded.updated_at,
-        sync_status = excluded.sync_status`,
+        sync_status = excluded.sync_status,
+        base_snapshot_json = excluded.base_snapshot_json`,
       record.id,
       record.owner_id,
       record.title,
@@ -283,7 +281,8 @@ class SqliteLocalTravelStore implements LocalTravelStore {
       record.deleted_at,
       record.created_at,
       record.updated_at,
-      record.sync_status
+      record.sync_status,
+      record.base_snapshot_json ?? null
     );
   }
 
@@ -295,6 +294,40 @@ class SqliteLocalTravelStore implements LocalTravelStore {
     await db.withTransactionAsync(async () => {
       for (const record of records) {
         await this.upsertTrip(record);
+      }
+    });
+  }
+
+  async listTripMembers(tripId: string): Promise<TripMember[]> {
+    const db = await getSqliteDb();
+    return db.getAllAsync<TripMember>(
+      `SELECT id, trip_id, user_id, role, joined_at
+       FROM local_trip_members
+       WHERE trip_id = ?
+       ORDER BY joined_at ASC`,
+      tripId
+    );
+  }
+
+  async upsertTripMembersBatch(members: readonly TripMember[]): Promise<void> {
+    if (members.length === 0) {
+      return;
+    }
+    const db = await getSqliteDb();
+    await db.withTransactionAsync(async () => {
+      for (const member of members) {
+        await db.runAsync(
+          `INSERT INTO local_trip_members (id, trip_id, user_id, role, joined_at)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             role = excluded.role,
+             joined_at = excluded.joined_at`,
+          member.id,
+          member.trip_id,
+          member.user_id,
+          member.role,
+          member.joined_at
+        );
       }
     });
   }
@@ -313,9 +346,12 @@ class SqliteLocalTravelStore implements LocalTravelStore {
   async listAllItineraryItemsForUser(userId: string): Promise<LocalItineraryItemRecord[]> {
     const db = await getSqliteDb();
     const rows = await db.getAllAsync<LocalItineraryRow>(
-      `SELECT i.* FROM local_itinerary_items i
+      `SELECT DISTINCT i.* FROM local_itinerary_items i
        INNER JOIN local_trips t ON t.id = i.trip_id
-       WHERE t.owner_id = ? AND t.deleted_at IS NULL AND i.deleted_at IS NULL`,
+       LEFT JOIN local_trip_members m ON m.trip_id = t.id AND m.user_id = ?
+       WHERE (t.owner_id = ? OR m.user_id = ?) AND t.deleted_at IS NULL AND i.deleted_at IS NULL`,
+      userId,
+      userId,
       userId
     );
     return rows.map(rowToItinerary);
@@ -336,8 +372,8 @@ class SqliteLocalTravelStore implements LocalTravelStore {
       `INSERT INTO local_itinerary_items (
         id, trip_id, created_by, day_date, start_time, title, category,
         location_name, notes, estimated_cost, booking_ref, is_completed,
-        sort_order, version, deleted_at, created_at, updated_at, sync_status
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        sort_order, version, deleted_at, created_at, updated_at, sync_status, base_snapshot_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         day_date = excluded.day_date,
         start_time = excluded.start_time,
@@ -352,7 +388,8 @@ class SqliteLocalTravelStore implements LocalTravelStore {
         version = excluded.version,
         deleted_at = excluded.deleted_at,
         updated_at = excluded.updated_at,
-        sync_status = excluded.sync_status`,
+        sync_status = excluded.sync_status,
+        base_snapshot_json = excluded.base_snapshot_json`,
       record.id,
       record.trip_id,
       record.created_by,
@@ -370,7 +407,8 @@ class SqliteLocalTravelStore implements LocalTravelStore {
       record.deleted_at,
       record.created_at,
       record.updated_at,
-      record.sync_status
+      record.sync_status,
+      record.base_snapshot_json ?? null
     );
   }
 
@@ -388,7 +426,7 @@ class SqliteLocalTravelStore implements LocalTravelStore {
 
   async enqueueOutbox(input: EnqueueOutboxInput): Promise<void> {
     const db = await getSqliteDb();
-    const existing = await db.getFirstAsync<OutboxMutation>(
+    const existingRow = await db.getFirstAsync<OutboxRow>(
       `SELECT * FROM sync_outbox
        WHERE user_id = ? AND entity_type = ? AND entity_id = ?`,
       input.user_id,
@@ -396,16 +434,19 @@ class SqliteLocalTravelStore implements LocalTravelStore {
       input.entity_id
     );
 
+    const existing = existingRow ? rowToOutbox(existingRow) : null;
     const coalesced = coalesceOutboxMutation(existing, input);
+
     await db.runAsync(
       `INSERT INTO sync_outbox (
         id, user_id, entity_type, entity_id, operation, payload_json,
-        idempotency_key, attempts, next_retry_at, last_error, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        idempotency_key, base_version, attempts, next_retry_at, last_error, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(user_id, entity_type, entity_id) DO UPDATE SET
         operation = excluded.operation,
         payload_json = excluded.payload_json,
         idempotency_key = excluded.idempotency_key,
+        base_version = excluded.base_version,
         attempts = excluded.attempts,
         next_retry_at = excluded.next_retry_at,
         last_error = excluded.last_error,
@@ -417,6 +458,7 @@ class SqliteLocalTravelStore implements LocalTravelStore {
       coalesced.operation,
       coalesced.payload_json,
       coalesced.idempotency_key,
+      coalesced.base_version,
       coalesced.attempts,
       coalesced.next_retry_at,
       coalesced.last_error,
@@ -431,7 +473,7 @@ class SqliteLocalTravelStore implements LocalTravelStore {
     limit: number
   ): Promise<OutboxMutation[]> {
     const db = await getSqliteDb();
-    return db.getAllAsync<OutboxMutation>(
+    const rows = await db.getAllAsync<OutboxRow>(
       `SELECT * FROM sync_outbox
        WHERE user_id = ? AND next_retry_at <= ?
        ORDER BY created_at ASC
@@ -440,6 +482,36 @@ class SqliteLocalTravelStore implements LocalTravelStore {
       nowMs,
       limit
     );
+    return rows.map(rowToOutbox);
+  }
+
+  async listOutboxMutations(userId: string, limit = 50): Promise<OutboxMutation[]> {
+    const db = await getSqliteDb();
+    const rows = await db.getAllAsync<OutboxRow>(
+      `SELECT * FROM sync_outbox
+       WHERE user_id = ?
+       ORDER BY updated_at DESC
+       LIMIT ?`,
+      userId,
+      limit
+    );
+    return rows.map(rowToOutbox);
+  }
+
+  async retryAllOutboxMutations(userId: string): Promise<number> {
+    const db = await getSqliteDb();
+    const countRow = await db.getFirstAsync<{ cnt: number }>(
+      `SELECT count(*) AS cnt FROM sync_outbox WHERE user_id = ?`,
+      userId
+    );
+    await db.runAsync(
+      `UPDATE sync_outbox
+       SET next_retry_at = 0, attempts = 0, last_error = NULL, updated_at = ?
+       WHERE user_id = ?`,
+      new Date().toISOString(),
+      userId
+    );
+    return Number(countRow?.cnt ?? 0);
   }
 
   async countPendingOutbox(userId: string): Promise<number> {
@@ -453,6 +525,15 @@ class SqliteLocalTravelStore implements LocalTravelStore {
 
   async countConflicts(userId: string): Promise<number> {
     const db = await getSqliteDb();
+    const row = await db.getFirstAsync<{ cnt: number }>(
+      `SELECT count(*) AS cnt FROM sync_conflicts WHERE user_id = ? AND status = 'open'`,
+      userId
+    );
+    const conflictTableCount = Number(row?.cnt ?? 0);
+    if (conflictTableCount > 0) {
+      return conflictTableCount;
+    }
+
     const tripRow = await db.getFirstAsync<{ cnt: number }>(
       `SELECT count(*) AS cnt FROM local_trips WHERE owner_id = ? AND sync_status = 'conflict'`,
       userId
@@ -469,6 +550,20 @@ class SqliteLocalTravelStore implements LocalTravelStore {
   async removeOutboxMutation(id: string): Promise<void> {
     const db = await getSqliteDb();
     await db.runAsync(`DELETE FROM sync_outbox WHERE id = ?`, id);
+  }
+
+  async removeOutboxByEntity(
+    userId: string,
+    entityType: SyncEntityType,
+    entityId: string
+  ): Promise<void> {
+    const db = await getSqliteDb();
+    await db.runAsync(
+      `DELETE FROM sync_outbox WHERE user_id = ? AND entity_type = ? AND entity_id = ?`,
+      userId,
+      entityType,
+      entityId
+    );
   }
 
   async markOutboxRetry(
@@ -490,6 +585,134 @@ class SqliteLocalTravelStore implements LocalTravelStore {
     );
   }
 
+  async listConflicts(
+    userId: string,
+    status: 'open' | 'resolved' | 'all' = 'open'
+  ): Promise<SyncConflictRecord[]> {
+    const db = await getSqliteDb();
+    if (status === 'all') {
+      return db.getAllAsync<SyncConflictRecord>(
+        `SELECT * FROM sync_conflicts
+         WHERE user_id = ?
+         ORDER BY CASE WHEN status = 'open' THEN 0 ELSE 1 END, detected_at DESC
+         LIMIT 50`,
+        userId
+      );
+    }
+    return db.getAllAsync<SyncConflictRecord>(
+      `SELECT * FROM sync_conflicts
+       WHERE user_id = ? AND status = ?
+       ORDER BY detected_at DESC
+       LIMIT 50`,
+      userId,
+      status
+    );
+  }
+
+  async getConflict(conflictId: string): Promise<SyncConflictRecord | null> {
+    const db = await getSqliteDb();
+    return db.getFirstAsync<SyncConflictRecord>(
+      `SELECT * FROM sync_conflicts WHERE id = ?`,
+      conflictId
+    );
+  }
+
+  async upsertConflict(record: SyncConflictRecord): Promise<void> {
+    const db = await getSqliteDb();
+    const existingOpen = await db.getFirstAsync<{ id: string }>(
+      `SELECT id FROM sync_conflicts
+       WHERE user_id = ? AND entity_type = ? AND entity_id = ? AND status = 'open'`,
+      record.user_id,
+      record.entity_type,
+      record.entity_id
+    );
+
+    if (existingOpen) {
+      await db.runAsync(
+        `UPDATE sync_conflicts
+         SET trip_id = ?, entity_title = ?, base_json = ?, local_json = ?, server_json = ?,
+             conflicting_fields_json = ?, detected_at = ?
+         WHERE id = ?`,
+        record.trip_id,
+        record.entity_title,
+        record.base_json,
+        record.local_json,
+        record.server_json,
+        record.conflicting_fields_json,
+        record.detected_at,
+        existingOpen.id
+      );
+      return;
+    }
+
+    await db.runAsync(
+      `INSERT INTO sync_conflicts (
+        id, user_id, entity_type, entity_id, trip_id, entity_title,
+        base_json, local_json, server_json, conflicting_fields_json,
+        status, resolution_strategy, detected_at, resolved_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      record.id,
+      record.user_id,
+      record.entity_type,
+      record.entity_id,
+      record.trip_id,
+      record.entity_title,
+      record.base_json,
+      record.local_json,
+      record.server_json,
+      record.conflicting_fields_json,
+      record.status,
+      record.resolution_strategy,
+      record.detected_at,
+      record.resolved_at
+    );
+  }
+
+  async markConflictResolved(
+    conflictId: string,
+    strategy: ConflictResolutionStrategy,
+    resolvedAt: string
+  ): Promise<void> {
+    const db = await getSqliteDb();
+    await db.runAsync(
+      `UPDATE sync_conflicts
+       SET status = 'resolved', resolution_strategy = ?, resolved_at = ?
+       WHERE id = ?`,
+      strategy,
+      resolvedAt,
+      conflictId
+    );
+  }
+
+  async resolveOpenConflictsForEntity(
+    userId: string,
+    entityType: ConflictEntityType,
+    entityId: string,
+    strategy: ConflictResolutionStrategy,
+    resolvedAt: string
+  ): Promise<void> {
+    const db = await getSqliteDb();
+    await db.runAsync(
+      `UPDATE sync_conflicts
+       SET status = 'resolved', resolution_strategy = ?, resolved_at = ?
+       WHERE user_id = ? AND entity_type = ? AND entity_id = ? AND status = 'open'`,
+      strategy,
+      resolvedAt,
+      userId,
+      entityType,
+      entityId
+    );
+  }
+
+  async pruneResolvedConflicts(olderThanIso: string): Promise<void> {
+    const db = await getSqliteDb();
+    await db.runAsync(
+      `DELETE FROM sync_conflicts
+       WHERE status = 'resolved' AND resolved_at IS NOT NULL AND resolved_at < ?`,
+      olderThanIso
+    );
+  }
+
   async getMetadata(key: string): Promise<string | null> {
     const db = await getSqliteDb();
     const row = await db.getFirstAsync<{ value: string }>(
@@ -508,17 +731,74 @@ class SqliteLocalTravelStore implements LocalTravelStore {
       value
     );
   }
+
+  async getStorageDiagnostics(userId: string): Promise<LocalStorageDiagnostics> {
+    const db = await getSqliteDb();
+    const [tripsRow, stopsRow, pendingRow, failedRow, conflictsRow, journalRow] =
+      await Promise.all([
+        db.getFirstAsync<{ cnt: number }>(
+          `SELECT count(DISTINCT t.id) AS cnt FROM local_trips t
+           LEFT JOIN local_trip_members m ON m.trip_id = t.id AND m.user_id = ?
+           WHERE (t.owner_id = ? OR m.user_id = ?) AND t.deleted_at IS NULL`,
+          userId,
+          userId,
+          userId
+        ),
+        db.getFirstAsync<{ cnt: number }>(
+          `SELECT count(DISTINCT i.id) AS cnt FROM local_itinerary_items i
+           INNER JOIN local_trips t ON t.id = i.trip_id
+           LEFT JOIN local_trip_members m ON m.trip_id = t.id AND m.user_id = ?
+           WHERE (t.owner_id = ? OR m.user_id = ?) AND t.deleted_at IS NULL AND i.deleted_at IS NULL`,
+          userId,
+          userId,
+          userId
+        ),
+        db.getFirstAsync<{ cnt: number }>(
+          `SELECT count(*) AS cnt FROM sync_outbox WHERE user_id = ?`,
+          userId
+        ),
+        db.getFirstAsync<{ cnt: number }>(
+          `SELECT count(*) AS cnt FROM sync_outbox WHERE user_id = ? AND attempts > 0`,
+          userId
+        ),
+        db.getFirstAsync<{ cnt: number }>(
+          `SELECT count(*) AS cnt FROM sync_conflicts WHERE user_id = ? AND status = 'open'`,
+          userId
+        ),
+        db.getFirstAsync<{ journal_mode: string }>('PRAGMA journal_mode;'),
+      ]);
+
+    return {
+      engine: 'expo-sqlite',
+      walEnabled: String(journalRow?.journal_mode ?? '').toLowerCase() === 'wal',
+      schemaVersion: detectedSchemaVersion,
+      cachedTripsCount: Number(tripsRow?.cnt ?? 0),
+      cachedStopsCount: Number(stopsRow?.cnt ?? 0),
+      pendingMutationsCount: Number(pendingRow?.cnt ?? 0),
+      failedMutationsCount: Number(failedRow?.cnt ?? 0),
+      openConflictsCount: Number(conflictsRow?.cnt ?? 0),
+    };
+  }
 }
 
 interface WebStoreSnapshot {
   trips: Record<string, LocalTripRecord>;
+  tripMembers: Record<string, TripMember>;
   items: Record<string, LocalItineraryItemRecord>;
   outbox: Record<string, OutboxMutation>;
+  conflicts: Record<string, SyncConflictRecord>;
   metadata: Record<string, string>;
 }
 
 function emptyWebSnapshot(): WebStoreSnapshot {
-  return { trips: {}, items: {}, outbox: {}, metadata: {} };
+  return {
+    trips: {},
+    tripMembers: {},
+    items: {},
+    outbox: {},
+    conflicts: {},
+    metadata: {},
+  };
 }
 
 class WebLocalTravelStore implements LocalTravelStore {
@@ -530,13 +810,17 @@ class WebLocalTravelStore implements LocalTravelStore {
     }
     try {
       if (typeof globalThis.localStorage !== 'undefined') {
-        const raw = globalThis.localStorage.getItem(WEB_STORAGE_KEY);
+        const raw =
+          globalThis.localStorage.getItem(WEB_STORAGE_KEY) ??
+          globalThis.localStorage.getItem(LEGACY_WEB_STORAGE_KEY);
         if (raw) {
           const parsed = JSON.parse(raw) as Partial<WebStoreSnapshot>;
           this.memory = {
             trips: parsed.trips ?? {},
+            tripMembers: parsed.tripMembers ?? {},
             items: parsed.items ?? {},
             outbox: parsed.outbox ?? {},
+            conflicts: parsed.conflicts ?? {},
             metadata: parsed.metadata ?? {},
           };
           return this.memory;
@@ -562,22 +846,45 @@ class WebLocalTravelStore implements LocalTravelStore {
     }
   }
 
+  private getAccessibleTripIds(snap: WebStoreSnapshot, userId: string): Set<string> {
+    const ids = new Set<string>();
+    for (const trip of Object.values(snap.trips)) {
+      if (trip.owner_id === userId) {
+        ids.add(trip.id);
+      }
+    }
+    for (const member of Object.values(snap.tripMembers)) {
+      if (member.user_id === userId) {
+        ids.add(member.trip_id);
+      }
+    }
+    return ids;
+  }
+
   async listTrips(userId: string): Promise<LocalTripRecord[]> {
     const snap = this.load();
+    const accessible = this.getAccessibleTripIds(snap, userId);
     return Object.values(snap.trips)
-      .filter((trip) => trip.owner_id === userId && !trip.deleted_at)
-      .sort((a, b) => a.start_date.localeCompare(b.start_date) || b.created_at.localeCompare(a.created_at));
+      .filter((trip) => accessible.has(trip.id) && !trip.deleted_at)
+      .sort(
+        (a, b) =>
+          a.start_date.localeCompare(b.start_date) || b.created_at.localeCompare(a.created_at)
+      );
   }
 
   async getTrip(userId: string, tripId: string): Promise<LocalTripRecord | null> {
     const snap = this.load();
+    const accessible = this.getAccessibleTripIds(snap, userId);
     const found = snap.trips[tripId];
-    return found && found.owner_id === userId ? found : null;
+    return found && accessible.has(found.id) ? found : null;
   }
 
   async upsertTrip(record: LocalTripRecord): Promise<void> {
     const snap = this.load();
-    snap.trips[record.id] = record;
+    snap.trips[record.id] = {
+      ...record,
+      base_snapshot_json: record.base_snapshot_json ?? null,
+    };
     this.persist();
   }
 
@@ -587,7 +894,28 @@ class WebLocalTravelStore implements LocalTravelStore {
     }
     const snap = this.load();
     for (const record of records) {
-      snap.trips[record.id] = record;
+      snap.trips[record.id] = {
+        ...record,
+        base_snapshot_json: record.base_snapshot_json ?? null,
+      };
+    }
+    this.persist();
+  }
+
+  async listTripMembers(tripId: string): Promise<TripMember[]> {
+    const snap = this.load();
+    return Object.values(snap.tripMembers)
+      .filter((member) => member.trip_id === tripId)
+      .sort((a, b) => a.joined_at.localeCompare(b.joined_at));
+  }
+
+  async upsertTripMembersBatch(members: readonly TripMember[]): Promise<void> {
+    if (members.length === 0) {
+      return;
+    }
+    const snap = this.load();
+    for (const member of members) {
+      snap.tripMembers[member.id] = member;
     }
     this.persist();
   }
@@ -608,13 +936,14 @@ class WebLocalTravelStore implements LocalTravelStore {
 
   async listAllItineraryItemsForUser(userId: string): Promise<LocalItineraryItemRecord[]> {
     const snap = this.load();
-    const ownedTripIds = new Set(
+    const accessible = this.getAccessibleTripIds(snap, userId);
+    const activeTripIds = new Set(
       Object.values(snap.trips)
-        .filter((trip) => trip.owner_id === userId && !trip.deleted_at)
+        .filter((trip) => accessible.has(trip.id) && !trip.deleted_at)
         .map((trip) => trip.id)
     );
     return Object.values(snap.items).filter(
-      (item) => ownedTripIds.has(item.trip_id) && !item.deleted_at
+      (item) => activeTripIds.has(item.trip_id) && !item.deleted_at
     );
   }
 
@@ -625,7 +954,10 @@ class WebLocalTravelStore implements LocalTravelStore {
 
   async upsertItineraryItem(record: LocalItineraryItemRecord): Promise<void> {
     const snap = this.load();
-    snap.items[record.id] = record;
+    snap.items[record.id] = {
+      ...record,
+      base_snapshot_json: record.base_snapshot_json ?? null,
+    };
     this.persist();
   }
 
@@ -635,7 +967,10 @@ class WebLocalTravelStore implements LocalTravelStore {
     }
     const snap = this.load();
     for (const record of records) {
-      snap.items[record.id] = record;
+      snap.items[record.id] = {
+        ...record,
+        base_snapshot_json: record.base_snapshot_json ?? null,
+      };
     }
     this.persist();
   }
@@ -660,6 +995,31 @@ class WebLocalTravelStore implements LocalTravelStore {
       .slice(0, limit);
   }
 
+  async listOutboxMutations(userId: string, limit = 50): Promise<OutboxMutation[]> {
+    const snap = this.load();
+    return Object.values(snap.outbox)
+      .filter((entry) => entry.user_id === userId)
+      .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+      .slice(0, limit);
+  }
+
+  async retryAllOutboxMutations(userId: string): Promise<number> {
+    const snap = this.load();
+    let count = 0;
+    const now = new Date().toISOString();
+    for (const entry of Object.values(snap.outbox)) {
+      if (entry.user_id === userId) {
+        entry.next_retry_at = 0;
+        entry.attempts = 0;
+        entry.last_error = null;
+        entry.updated_at = now;
+        count += 1;
+      }
+    }
+    this.persist();
+    return count;
+  }
+
   async countPendingOutbox(userId: string): Promise<number> {
     const snap = this.load();
     return Object.values(snap.outbox).filter((entry) => entry.user_id === userId).length;
@@ -667,16 +1027,19 @@ class WebLocalTravelStore implements LocalTravelStore {
 
   async countConflicts(userId: string): Promise<number> {
     const snap = this.load();
-    const tripConflicts = Object.values(snap.trips).filter(
-      (trip) => trip.owner_id === userId && trip.sync_status === 'conflict'
+    const openRecords = Object.values(snap.conflicts).filter(
+      (entry) => entry.user_id === userId && entry.status === 'open'
     ).length;
-    const ownedTripIds = new Set(
-      Object.values(snap.trips)
-        .filter((trip) => trip.owner_id === userId)
-        .map((trip) => trip.id)
-    );
+    if (openRecords > 0) {
+      return openRecords;
+    }
+
+    const accessible = this.getAccessibleTripIds(snap, userId);
+    const tripConflicts = Object.values(snap.trips).filter(
+      (trip) => accessible.has(trip.id) && trip.sync_status === 'conflict'
+    ).length;
     const itemConflicts = Object.values(snap.items).filter(
-      (item) => ownedTripIds.has(item.trip_id) && item.sync_status === 'conflict'
+      (item) => accessible.has(item.trip_id) && item.sync_status === 'conflict'
     ).length;
     return tripConflicts + itemConflicts;
   }
@@ -688,6 +1051,17 @@ class WebLocalTravelStore implements LocalTravelStore {
         delete snap.outbox[key];
       }
     }
+    this.persist();
+  }
+
+  async removeOutboxByEntity(
+    userId: string,
+    entityType: SyncEntityType,
+    entityId: string
+  ): Promise<void> {
+    const snap = this.load();
+    const compositeKey = `${userId}:${entityType}:${entityId}`;
+    delete snap.outbox[compositeKey];
     this.persist();
   }
 
@@ -709,6 +1083,110 @@ class WebLocalTravelStore implements LocalTravelStore {
     this.persist();
   }
 
+  async listConflicts(
+    userId: string,
+    status: 'open' | 'resolved' | 'all' = 'open'
+  ): Promise<SyncConflictRecord[]> {
+    const snap = this.load();
+    return Object.values(snap.conflicts)
+      .filter((entry) => entry.user_id === userId && (status === 'all' || entry.status === status))
+      .sort((a, b) => b.detected_at.localeCompare(a.detected_at))
+      .slice(0, 50);
+  }
+
+  async getConflict(conflictId: string): Promise<SyncConflictRecord | null> {
+    return this.load().conflicts[conflictId] ?? null;
+  }
+
+  async upsertConflict(record: SyncConflictRecord): Promise<void> {
+    const snap = this.load();
+    const existingOpen = Object.values(snap.conflicts).find(
+      (entry) =>
+        entry.user_id === record.user_id &&
+        entry.entity_type === record.entity_type &&
+        entry.entity_id === record.entity_id &&
+        entry.status === 'open'
+    );
+
+    if (existingOpen) {
+      snap.conflicts[existingOpen.id] = {
+        ...existingOpen,
+        trip_id: record.trip_id,
+        entity_title: record.entity_title,
+        base_json: record.base_json,
+        local_json: record.local_json,
+        server_json: record.server_json,
+        conflicting_fields_json: record.conflicting_fields_json,
+        detected_at: record.detected_at,
+      };
+    } else {
+      snap.conflicts[record.id] = record;
+    }
+    this.persist();
+  }
+
+  async markConflictResolved(
+    conflictId: string,
+    strategy: ConflictResolutionStrategy,
+    resolvedAt: string
+  ): Promise<void> {
+    const snap = this.load();
+    const found = snap.conflicts[conflictId];
+    if (found) {
+      snap.conflicts[conflictId] = {
+        ...found,
+        status: 'resolved',
+        resolution_strategy: strategy,
+        resolved_at: resolvedAt,
+      };
+      this.persist();
+    }
+  }
+
+  async resolveOpenConflictsForEntity(
+    userId: string,
+    entityType: ConflictEntityType,
+    entityId: string,
+    strategy: ConflictResolutionStrategy,
+    resolvedAt: string
+  ): Promise<void> {
+    const snap = this.load();
+    let changed = false;
+    for (const [id, entry] of Object.entries(snap.conflicts)) {
+      if (
+        entry.user_id === userId &&
+        entry.entity_type === entityType &&
+        entry.entity_id === entityId &&
+        entry.status === 'open'
+      ) {
+        snap.conflicts[id] = {
+          ...entry,
+          status: 'resolved',
+          resolution_strategy: strategy,
+          resolved_at: resolvedAt,
+        };
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.persist();
+    }
+  }
+
+  async pruneResolvedConflicts(olderThanIso: string): Promise<void> {
+    const snap = this.load();
+    let changed = false;
+    for (const [id, entry] of Object.entries(snap.conflicts)) {
+      if (entry.status === 'resolved' && entry.resolved_at && entry.resolved_at < olderThanIso) {
+        delete snap.conflicts[id];
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.persist();
+    }
+  }
+
   async getMetadata(key: string): Promise<string | null> {
     return this.load().metadata[key] ?? null;
   }
@@ -717,6 +1195,27 @@ class WebLocalTravelStore implements LocalTravelStore {
     const snap = this.load();
     snap.metadata[key] = value;
     this.persist();
+  }
+
+  async getStorageDiagnostics(userId: string): Promise<LocalStorageDiagnostics> {
+    const snap = this.load();
+    const trips = await this.listTrips(userId);
+    const stops = await this.listAllItineraryItemsForUser(userId);
+    const outbox = Object.values(snap.outbox).filter((entry) => entry.user_id === userId);
+    const openConflicts = Object.values(snap.conflicts).filter(
+      (entry) => entry.user_id === userId && entry.status === 'open'
+    );
+
+    return {
+      engine: 'web-storage',
+      walEnabled: false,
+      schemaVersion: CURRENT_SQLITE_SCHEMA_VERSION,
+      cachedTripsCount: trips.length,
+      cachedStopsCount: stops.length,
+      pendingMutationsCount: outbox.length,
+      failedMutationsCount: outbox.filter((entry) => entry.attempts > 0).length,
+      openConflictsCount: openConflicts.length,
+    };
   }
 }
 

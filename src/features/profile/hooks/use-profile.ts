@@ -29,6 +29,7 @@ export function useUpdateProfileMutation() {
   const userId = useAuthStore((state) => state.user?.id);
 
   return useMutation({
+    networkMode: 'always',
     mutationFn: async (values: ProfileFormValues) => {
       if (!userId) {
         throw new Error('You must be signed in to update your profile.');

@@ -1,4 +1,8 @@
 import {
+  extractItinerarySnapshotJson,
+  extractTripSnapshotJson,
+} from '@/database/conflict-resolver';
+import {
   localTravelStore,
   type LocalItineraryItemRecord,
   type LocalTripRecord,
@@ -130,6 +134,10 @@ export async function updateTripOfflineFirst(
   const values = tripFormSchema.parse(rawValues);
   const now = new Date().toISOString();
 
+  const baseSnapshot =
+    existing.base_snapshot_json ??
+    (existing.sync_status === 'synced' ? extractTripSnapshotJson(existing) : null);
+
   const updated: LocalTripRecord = {
     ...existing,
     title: values.title,
@@ -146,6 +154,7 @@ export async function updateTripOfflineFirst(
     version: existing.version + 1,
     updated_at: now,
     sync_status: 'pending',
+    base_snapshot_json: baseSnapshot,
   };
 
   const datesChanged =
@@ -160,6 +169,7 @@ export async function updateTripOfflineFirst(
     operation: 'upsert',
     payload_json: JSON.stringify(updated),
     idempotency_key: generateUuid(),
+    base_version: existing.sync_status === 'synced' ? existing.version : null,
     created_at: now,
     updated_at: now,
   });
@@ -179,17 +189,22 @@ export async function updateTripOfflineFirst(
     if (plan.affectedItems.length > 0) {
       const nextById = new Map(plan.affectedItems.map((entry) => [entry.id, entry.nextDayDate]));
       const updatedItems: LocalItineraryItemRecord[] = [];
+      const baseVersionsByItemId = new Map<string, number | null>();
 
       for (const item of existingItems) {
         if (!nextById.has(item.id)) {
           continue;
         }
+        baseVersionsByItemId.set(item.id, item.sync_status === 'synced' ? item.version : null);
         const nextItem: LocalItineraryItemRecord = {
           ...item,
           day_date: nextById.get(item.id) ?? null,
           version: item.version + 1,
           updated_at: now,
           sync_status: 'pending',
+          base_snapshot_json:
+            item.base_snapshot_json ??
+            (item.sync_status === 'synced' ? extractItinerarySnapshotJson(item) : null),
         };
         updatedItems.push(nextItem);
       }
@@ -204,6 +219,7 @@ export async function updateTripOfflineFirst(
           operation: 'upsert',
           payload_json: JSON.stringify(nextItem),
           idempotency_key: generateUuid(),
+          base_version: baseVersionsByItemId.get(nextItem.id) ?? null,
           created_at: now,
           updated_at: now,
         });
@@ -239,6 +255,10 @@ export async function updateTripDatesOfflineFirst(
     overflowStrategy: values.overflow_strategy,
   });
 
+  const baseSnapshot =
+    existing.base_snapshot_json ??
+    (existing.sync_status === 'synced' ? extractTripSnapshotJson(existing) : null);
+
   const updatedTrip: LocalTripRecord = {
     ...existing,
     start_date: values.start_date,
@@ -246,23 +266,29 @@ export async function updateTripDatesOfflineFirst(
     version: existing.version + 1,
     updated_at: now,
     sync_status: 'pending',
+    base_snapshot_json: baseSnapshot,
   };
 
   await localTravelStore.upsertTrip(updatedTrip);
 
   const updatedItems: LocalItineraryItemRecord[] = [];
+  const itemBaseVersions = new Map<string, number | null>();
   if (plan.affectedItems.length > 0) {
     const nextById = new Map(plan.affectedItems.map((entry) => [entry.id, entry.nextDayDate]));
     for (const item of existingItems) {
       if (!nextById.has(item.id)) {
         continue;
       }
+      itemBaseVersions.set(item.id, item.sync_status === 'synced' ? item.version : null);
       updatedItems.push({
         ...item,
         day_date: nextById.get(item.id) ?? null,
         version: item.version + 1,
         updated_at: now,
         sync_status: 'pending',
+        base_snapshot_json:
+          item.base_snapshot_json ??
+          (item.sync_status === 'synced' ? extractItinerarySnapshotJson(item) : null),
       });
     }
     await localTravelStore.upsertItineraryItemsBatch(updatedItems);
@@ -284,6 +310,7 @@ export async function updateTripDatesOfflineFirst(
         overflowStrategy: values.overflow_strategy,
       }),
       idempotency_key: generateUuid(),
+      base_version: existing.version,
       created_at: now,
       updated_at: now,
     });
@@ -296,6 +323,7 @@ export async function updateTripDatesOfflineFirst(
       operation: 'upsert',
       payload_json: JSON.stringify(updatedTrip),
       idempotency_key: generateUuid(),
+      base_version: null,
       created_at: now,
       updated_at: now,
     });
@@ -308,6 +336,7 @@ export async function updateTripDatesOfflineFirst(
         operation: 'upsert',
         payload_json: JSON.stringify(nextItem),
         idempotency_key: generateUuid(),
+        base_version: itemBaseVersions.get(nextItem.id) ?? null,
         created_at: now,
         updated_at: now,
       });
@@ -331,9 +360,19 @@ export async function deleteTripOfflineFirst(userId: string, tripId: string): Pr
     version: existing.version + 1,
     updated_at: now,
     sync_status: 'pending',
+    base_snapshot_json:
+      existing.base_snapshot_json ??
+      (existing.sync_status === 'synced' ? extractTripSnapshotJson(existing) : null),
   };
 
   await localTravelStore.upsertTrip(tombstone);
+  await localTravelStore.resolveOpenConflictsForEntity(
+    userId,
+    'trip',
+    tombstone.id,
+    'keep_local',
+    now
+  );
   await localTravelStore.enqueueOutbox({
     id: generateUuid(),
     user_id: userId,
@@ -342,6 +381,7 @@ export async function deleteTripOfflineFirst(userId: string, tripId: string): Pr
     operation: 'delete',
     payload_json: JSON.stringify(tombstone),
     idempotency_key: generateUuid(),
+    base_version: existing.sync_status === 'synced' ? existing.version : null,
     created_at: now,
     updated_at: now,
   });
