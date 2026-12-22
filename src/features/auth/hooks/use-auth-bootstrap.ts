@@ -4,7 +4,12 @@ import * as Linking from 'expo-linking';
 import { useEffect } from 'react';
 import { AppState, Platform, type AppStateStatus } from 'react-native';
 
-import { syncTravelDataNow } from '@/database/sync-engine';
+import {
+  pausePowerSyncForOffline,
+  startPowerSync,
+  stopPowerSync,
+} from '@/database/powersync/powersync-manager';
+import { scheduleReconnectSync, syncTravelDataNow } from '@/database/sync-engine';
 import { handleAuthDeepLink, syncOnboardingDraftToProfile } from '@/features/auth/auth-service';
 import { isAuthCallbackUrl } from '@/features/auth/oauth-callback';
 import { profileQueryKey } from '@/features/profile/hooks/use-profile';
@@ -23,6 +28,7 @@ export function useAuthBootstrap(): void {
     void hydrate().then(() => {
       const hydratedUserId = useAuthStore.getState().user?.id;
       if (hydratedUserId) {
+        void startPowerSync(hydratedUserId);
         void syncTravelDataNow(hydratedUserId);
       }
     });
@@ -45,9 +51,11 @@ export function useAuthBootstrap(): void {
             }
           });
         }
+        void startPowerSync(userId);
         void syncTravelDataNow(userId);
       } else if (event === 'SIGNED_OUT') {
         setPasswordRecovery(false);
+        void stopPowerSync({ clearLocal: true });
         useSyncStore.getState().reset();
         queryClient.clear();
       }
@@ -58,8 +66,15 @@ export function useAuthBootstrap(): void {
       const wasOnline = useAuthStore.getState().isOnline;
       setIsOnline(online);
       onlineManager.setOnline(online);
-      if (online && !wasOnline) {
-        void syncTravelDataNow();
+      if (!online) {
+        void pausePowerSyncForOffline();
+      } else if (!wasOnline) {
+        const userId = useAuthStore.getState().user?.id;
+        if (userId) {
+          void startPowerSync(userId, { forceRetry: true });
+        }
+        // Jittered reconnect sync prevents thundering-herd spikes across 10,000+ devices
+        scheduleReconnectSync();
       }
     });
 

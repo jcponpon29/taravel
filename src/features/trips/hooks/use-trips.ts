@@ -36,6 +36,7 @@ export function useTripsQuery() {
     },
     enabled: Boolean(userId),
     staleTime: 10_000,
+    networkMode: 'always',
   });
 }
 
@@ -52,6 +53,7 @@ export function useTripQuery(tripId: string | undefined) {
     },
     enabled: Boolean(userId && tripId),
     staleTime: 10_000,
+    networkMode: 'always',
   });
 }
 
@@ -60,6 +62,7 @@ export function useCreateTripMutation() {
   const userId = useAuthStore((state) => state.user?.id);
 
   return useMutation({
+    networkMode: 'always',
     mutationFn: async (values: TripFormValues) => {
       if (!userId) {
         throw new Error('You must be signed in to create a trip.');
@@ -81,6 +84,7 @@ export function useUpdateTripMutation(tripId: string) {
   const userId = useAuthStore((state) => state.user?.id);
 
   return useMutation({
+    networkMode: 'always',
     mutationFn: async (params: {
       values: TripFormValues;
       shiftItems?: boolean;
@@ -110,6 +114,7 @@ export function useUpdateTripDatesMutation(tripId: string) {
   const userId = useAuthStore((state) => state.user?.id);
 
   return useMutation({
+    networkMode: 'always',
     mutationFn: async (values: TravelDatesUpdateValues) => {
       if (!userId) {
         throw new Error('You must be signed in to update travel dates.');
@@ -132,6 +137,7 @@ export function useDeleteTripMutation() {
   const userId = useAuthStore((state) => state.user?.id);
 
   return useMutation({
+    networkMode: 'always',
     mutationFn: async (tripId: string) => {
       if (!userId) {
         throw new Error('You must be signed in to delete a trip.');

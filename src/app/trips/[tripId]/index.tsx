@@ -41,6 +41,7 @@ import {
   type ItineraryDayGroup,
 } from '@/features/itinerary/itinerary-utils';
 import type { ItineraryItemFormInput } from '@/features/itinerary/schemas';
+import { ConflictAlertBanner } from '@/features/sync/components/conflict-alert-banner';
 import { SyncStatusPill } from '@/features/trips/components/sync-status-pill';
 import { TravelDatesModal } from '@/features/trips/components/travel-dates-modal';
 import { getTripThemeSwatch } from '@/features/trips/constants';
@@ -367,6 +368,8 @@ export default function TripDashboardScreen() {
             </View>
 
             <OfflineBanner message="Offline mode active. Check off stops, add plans, or change dates — everything syncs when back online." />
+
+            <ConflictAlertBanner tripId={trip.id} />
 
             {/* Mayi Trip Command Center Hero Card */}
             <View

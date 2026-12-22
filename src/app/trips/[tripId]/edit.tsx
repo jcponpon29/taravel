@@ -19,6 +19,7 @@ import { OfflineBanner } from '@/components/ui/offline-banner';
 import { MaxContentWidth, Spacing } from '@/constants/theme';
 import { SkyBackdrop } from '@/features/auth/components/sky-backdrop';
 import { useTripItineraryQuery } from '@/features/itinerary/hooks/use-itinerary';
+import { ConflictAlertBanner } from '@/features/sync/components/conflict-alert-banner';
 import {
   TripForm,
   type TripFormSubmitPayload,
@@ -146,6 +147,8 @@ export default function EditTripScreen() {
           </View>
 
           <OfflineBanner message="Offline mode active. Edits are saved locally and queued for sync." />
+
+          {tripId ? <ConflictAlertBanner tripId={tripId} /> : null}
 
           {tripQuery.isLoading ? (
             <View style={styles.centeredBox}>

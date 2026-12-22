@@ -5,6 +5,7 @@ import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { BottomTabInset, MaxContentWidth, Spacing } from '@/constants/theme';
 import { ProfileEditor } from '@/features/profile/components/profile-editor';
+import { OfflineStorageCard } from '@/features/sync/components/offline-storage-card';
 import { useTheme } from '@/hooks/use-theme';
 
 export default function ProfileScreen() {
@@ -33,6 +34,7 @@ export default function ProfileScreen() {
       keyboardShouldPersistTaps="handled">
       <ThemedView style={styles.container}>
         <ThemedText type="subtitle">Profile</ThemedText>
+        <OfflineStorageCard />
         <ProfileEditor />
       </ThemedView>
     </ScrollView>

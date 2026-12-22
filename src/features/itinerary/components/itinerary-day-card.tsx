@@ -16,6 +16,7 @@ import {
 } from '@/features/itinerary/itinerary-utils';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useTheme } from '@/hooks/use-theme';
+import type { SyncStatus } from '@/database/sync-utils';
 import type { ItineraryItem } from '@/types/database';
 
 export interface ItineraryDayCardProps {
@@ -143,6 +144,7 @@ export const ItineraryDayCard = memo(function ItineraryDayCard({
             const catMeta = getItineraryCategoryMeta(item.category);
             const catAccent = isDark ? catMeta.accentDark : catMeta.accentLight;
             const catBg = isDark ? catMeta.pillBgDark : catMeta.pillBgLight;
+            const syncStatus = (item as ItineraryItem & { sync_status?: SyncStatus }).sync_status;
 
             return (
               <View
@@ -230,6 +232,24 @@ export const ItineraryDayCard = memo(function ItineraryDayCard({
                         </ThemedText>
                       </View>
                     ) : null}
+
+                    {syncStatus === 'pending' && (
+                      <View style={[styles.costPill, { backgroundColor: theme.warningBackground }]}>
+                        <Ionicons name="cloud-upload-outline" size={10} color={theme.warning} />
+                        <ThemedText style={[styles.costPillText, { color: theme.warning }]}>
+                          Queued
+                        </ThemedText>
+                      </View>
+                    )}
+
+                    {syncStatus === 'conflict' && (
+                      <View style={[styles.costPill, { backgroundColor: theme.errorBackground }]}>
+                        <Ionicons name="alert-circle-outline" size={10} color={theme.error} />
+                        <ThemedText style={[styles.costPillText, { color: theme.error }]}>
+                          Conflict
+                        </ThemedText>
+                      </View>
+                    )}
                   </View>
 
                   {item.location_name ? (

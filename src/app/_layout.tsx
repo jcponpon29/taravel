@@ -5,6 +5,8 @@ import { useColorScheme } from 'react-native';
 
 import { AnimatedSplashOverlay } from '@/components/animated-icon';
 import { useAuthBootstrap } from '@/features/auth/hooks/use-auth-bootstrap';
+import { ConflictResolutionModal } from '@/features/sync/components/conflict-resolution-modal';
+import { SyncCenterModal } from '@/features/sync/components/sync-center-modal';
 import { queryClient } from '@/services/query-client';
 import { useAuthStore } from '@/stores/auth-store';
 
@@ -40,6 +42,12 @@ function RootNavigator() {
           <Stack.Screen name="auth-callback" />
         </Stack.Protected>
       </Stack>
+      {isAuthenticated && !isPasswordRecovery && (
+        <>
+          <SyncCenterModal />
+          <ConflictResolutionModal />
+        </>
+      )}
     </>
   );
 }

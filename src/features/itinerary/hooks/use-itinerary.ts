@@ -28,6 +28,7 @@ export function useTripItineraryQuery(tripId: string | undefined) {
     },
     enabled: Boolean(tripId),
     staleTime: 10_000,
+    networkMode: 'always',
   });
 }
 
@@ -36,6 +37,7 @@ export function useCreateItineraryItemMutation(tripId: string) {
   const userId = useAuthStore((state) => state.user?.id);
 
   return useMutation({
+    networkMode: 'always',
     mutationFn: async (values: ItineraryItemFormInput) => {
       if (!userId) {
         throw new Error('You must be signed in to add an itinerary stop.');
@@ -57,6 +59,7 @@ export function useUpdateItineraryItemMutation(tripId: string) {
   const userId = useAuthStore((state) => state.user?.id);
 
   return useMutation({
+    networkMode: 'always',
     mutationFn: async (params: { itemId: string; values: ItineraryItemFormInput }) => {
       if (!userId) {
         throw new Error('You must be signed in to update an itinerary stop.');
@@ -78,6 +81,7 @@ export function useToggleItineraryItemMutation(tripId: string) {
   const userId = useAuthStore((state) => state.user?.id);
 
   return useMutation({
+    networkMode: 'always',
     mutationFn: async (itemId: string) => {
       if (!userId) {
         throw new Error('You must be signed in to update checklist items.');
@@ -120,6 +124,7 @@ export function useMoveItineraryItemDayMutation(tripId: string) {
   const userId = useAuthStore((state) => state.user?.id);
 
   return useMutation({
+    networkMode: 'always',
     mutationFn: async (params: { itemId: string; targetDayDate: string | null }) => {
       if (!userId) {
         throw new Error('You must be signed in to move stops.');
@@ -140,6 +145,7 @@ export function useReorderItineraryItemsMutation(tripId: string) {
   const userId = useAuthStore((state) => state.user?.id);
 
   return useMutation({
+    networkMode: 'always',
     mutationFn: async (updates: readonly { id: string; sort_order: number }[]) => {
       if (!userId) {
         throw new Error('You must be signed in to reorder stops.');
@@ -180,6 +186,7 @@ export function useDeleteItineraryItemMutation(tripId: string) {
   const userId = useAuthStore((state) => state.user?.id);
 
   return useMutation({
+    networkMode: 'always',
     mutationFn: async (itemId: string) => {
       if (!userId) {
         throw new Error('You must be signed in to delete a stop.');
