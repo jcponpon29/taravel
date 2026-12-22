@@ -28,6 +28,7 @@ function RootNavigator() {
       <Stack screenOptions={{ headerShown: false }}>
         <Stack.Protected guard={isAuthenticated && !isPasswordRecovery} redirectTo={activeRoute}>
           <Stack.Screen name="(tabs)" />
+          <Stack.Screen name="trips" />
         </Stack.Protected>
 
         <Stack.Protected guard={isAuthenticated && isPasswordRecovery} redirectTo={activeRoute}>

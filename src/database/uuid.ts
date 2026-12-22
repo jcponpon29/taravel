@@ -1,0 +1,46 @@
+import { requireOptionalNativeModule } from 'expo';
+
+interface ExpoCryptoOptionalModule {
+  randomUUID?: () => string;
+  getRandomValues?: (typedArray: Uint8Array) => void;
+}
+
+let cachedExpoCrypto: ExpoCryptoOptionalModule | null | undefined;
+
+function getOptionalExpoCrypto(): ExpoCryptoOptionalModule | null {
+  if (cachedExpoCrypto !== undefined) {
+    return cachedExpoCrypto;
+  }
+  try {
+    cachedExpoCrypto = requireOptionalNativeModule<ExpoCryptoOptionalModule>('ExpoCrypto');
+  } catch {
+    cachedExpoCrypto = null;
+  }
+  return cachedExpoCrypto;
+}
+
+export function generateUuid(): string {
+  const nativeCrypto = getOptionalExpoCrypto();
+  if (typeof nativeCrypto?.randomUUID === 'function') {
+    return nativeCrypto.randomUUID();
+  }
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID();
+  }
+
+  const bytes = new Uint8Array(16);
+  if (typeof nativeCrypto?.getRandomValues === 'function') {
+    nativeCrypto.getRandomValues(bytes);
+  } else if (typeof globalThis.crypto?.getRandomValues === 'function') {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < 16; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
