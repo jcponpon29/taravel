@@ -34,6 +34,9 @@ export async function createItineraryItemOfflineFirst(
     title: values.title,
     category: values.category,
     location_name: values.location_name || null,
+    latitude: values.latitude ?? null,
+    longitude: values.longitude ?? null,
+    google_place_id: values.google_place_id ?? null,
     notes: values.notes || null,
     estimated_cost: values.estimated_cost,
     booking_ref: values.booking_ref || null,
@@ -89,6 +92,12 @@ export async function updateItineraryItemOfflineFirst(
     title: values.title,
     category: values.category,
     location_name: values.location_name || null,
+    latitude: values.latitude !== undefined ? values.latitude : (existing.latitude ?? null),
+    longitude: values.longitude !== undefined ? values.longitude : (existing.longitude ?? null),
+    google_place_id:
+      values.google_place_id !== undefined
+        ? values.google_place_id
+        : (existing.google_place_id ?? null),
     notes: values.notes || null,
     estimated_cost: values.estimated_cost,
     booking_ref: values.booking_ref || null,

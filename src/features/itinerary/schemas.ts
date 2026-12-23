@@ -62,6 +62,9 @@ export const itineraryItemFormSchema = z.object({
     .max(180, 'Location must be 180 characters or fewer.')
     .optional()
     .default(''),
+  latitude: z.number().min(-90).max(90).nullable().optional().default(null),
+  longitude: z.number().min(-180).max(180).nullable().optional().default(null),
+  google_place_id: z.string().trim().max(320).nullable().optional().default(null),
   notes: z
     .string()
     .trim()

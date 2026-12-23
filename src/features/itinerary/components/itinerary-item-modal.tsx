@@ -14,6 +14,12 @@ import { ThemedText } from '@/components/themed-text';
 import { Button } from '@/components/ui/button';
 import { TextField } from '@/components/ui/text-field';
 import { Spacing } from '@/constants/theme';
+import { generateUuid } from '@/database/uuid';
+import { usePlaceAutocompleteQuery } from '@/features/explore/hooks/use-explore';
+import {
+  fetchPlaceDetails,
+  type PlaceAutocompleteSuggestion,
+} from '@/features/explore/places-service';
 import {
   ITINERARY_CATEGORIES,
   QUICK_TIME_PRESETS,
@@ -95,12 +101,44 @@ function ItineraryItemModalContent({
   const [minute, setMinute] = useState(initialParsedTime.minute);
   const [period, setPeriod] = useState<'AM' | 'PM'>(initialParsedTime.period);
   const [locationName, setLocationName] = useState(editingItem?.location_name ?? '');
+  const [latitude, setLatitude] = useState<number | null>(editingItem?.latitude ?? null);
+  const [longitude, setLongitude] = useState<number | null>(editingItem?.longitude ?? null);
+  const [googlePlaceId, setGooglePlaceId] = useState<string | null>(
+    editingItem?.google_place_id ?? null
+  );
+  const [showPlaceSuggestions, setShowPlaceSuggestions] = useState(false);
+  const [sessionToken] = useState(() => generateUuid());
   const [estimatedCost, setEstimatedCost] = useState(
     editingItem && editingItem.estimated_cost !== null ? String(editingItem.estimated_cost) : ''
   );
   const [bookingRef, setBookingRef] = useState(editingItem?.booking_ref ?? '');
   const [notes, setNotes] = useState(editingItem?.notes ?? '');
   const [formError, setFormError] = useState<string | null>(null);
+
+  const placeAutocomplete = usePlaceAutocompleteQuery({
+    query: locationName,
+    sessionToken,
+    enabled: showPlaceSuggestions && locationName.trim().length >= 2,
+  });
+
+  const handlePickPlaceSuggestion = async (suggestion: PlaceAutocompleteSuggestion) => {
+    setLocationName(suggestion.fullText || suggestion.mainText);
+    setShowPlaceSuggestions(false);
+    const immediatePlace = suggestion.curatedPlace ?? suggestion.resolvedPlace;
+    if (immediatePlace) {
+      setLatitude(immediatePlace.latitude);
+      setLongitude(immediatePlace.longitude);
+      setGooglePlaceId(immediatePlace.googlePlaceId);
+      return;
+    }
+    const details = await fetchPlaceDetails(suggestion.placeId, sessionToken);
+    if (details) {
+      setLocationName(details.shortAddress || details.name);
+      setLatitude(details.latitude);
+      setLongitude(details.longitude);
+      setGooglePlaceId(details.googlePlaceId);
+    }
+  };
 
   const handleSave = () => {
     const startTime = isAnytime ? null : buildTime24(hour12, minute, period);
@@ -110,6 +148,9 @@ function ItineraryItemModalContent({
       day_date: dayDate,
       start_time: startTime,
       location_name: locationName,
+      latitude,
+      longitude,
+      google_place_id: googlePlaceId,
       estimated_cost: estimatedCost,
       booking_ref: bookingRef,
       notes,
@@ -409,12 +450,60 @@ function ItineraryItemModalContent({
             )}
           </View>
 
-          <TextField
-            label="Location / place (optional)"
-            placeholder="e.g. Cloud 9 Boardwalk, NAIA Terminal 3"
-            value={locationName}
-            onChangeText={setLocationName}
-          />
+          <View style={styles.section}>
+            <TextField
+              label="Location / place (optional)"
+              placeholder="e.g. Cloud 9 Boardwalk, NAIA Terminal 3"
+              value={locationName}
+              onFocus={() => setShowPlaceSuggestions(true)}
+              onChangeText={(text) => {
+                setLocationName(text);
+                setShowPlaceSuggestions(true);
+                if (!text.trim()) {
+                  setLatitude(null);
+                  setLongitude(null);
+                  setGooglePlaceId(null);
+                }
+              }}
+            />
+            {latitude !== null && longitude !== null && (
+              <View style={[styles.pinnedBadge, { backgroundColor: theme.successBackground }]}>
+                <Ionicons name="location" size={12} color={theme.success} />
+                <ThemedText style={[styles.pinnedBadgeText, { color: theme.success }]}>
+                  Pinned on trip map ({latitude.toFixed(3)}, {longitude.toFixed(3)})
+                </ThemedText>
+              </View>
+            )}
+            {showPlaceSuggestions &&
+              (placeAutocomplete.data?.suggestions.length ?? 0) > 0 && (
+                <View
+                  style={[
+                    styles.suggestionsBox,
+                    { backgroundColor: theme.surfaceCard, borderColor: theme.border },
+                  ]}>
+                  {placeAutocomplete.data?.suggestions.slice(0, 4).map((suggestion) => (
+                    <Pressable
+                      key={suggestion.placeId}
+                      onPress={() => void handlePickPlaceSuggestion(suggestion)}
+                      style={[styles.suggestionItem, { borderBottomColor: theme.border }]}>
+                      <Ionicons name="pin-outline" size={14} color={accentColor} />
+                      <View style={styles.suggestionTextWrap}>
+                        <ThemedText style={[styles.suggestionMainText, { color: theme.text }]}>
+                          {suggestion.mainText}
+                        </ThemedText>
+                        {suggestion.secondaryText ? (
+                          <ThemedText
+                            numberOfLines={1}
+                            style={[styles.suggestionSubText, { color: theme.textSecondary }]}>
+                            {suggestion.secondaryText}
+                          </ThemedText>
+                        ) : null}
+                      </View>
+                    </Pressable>
+                  ))}
+                </View>
+              )}
+          </View>
 
           <View style={styles.twoCol}>
             <View style={styles.colHalf}>
@@ -675,5 +764,42 @@ const styles = StyleSheet.create({
     paddingVertical: Spacing.three,
     borderTopWidth: StyleSheet.hairlineWidth,
     gap: Spacing.two,
+  },
+  pinnedBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    alignSelf: 'flex-start',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+  },
+  pinnedBadgeText: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  suggestionsBox: {
+    borderRadius: 14,
+    borderWidth: 1,
+    overflow: 'hidden',
+  },
+  suggestionItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  suggestionTextWrap: {
+    flex: 1,
+    gap: 1,
+  },
+  suggestionMainText: {
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  suggestionSubText: {
+    fontSize: 11,
   },
 });

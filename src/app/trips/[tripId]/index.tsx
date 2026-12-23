@@ -42,6 +42,7 @@ import {
 } from '@/features/itinerary/itinerary-utils';
 import type { ItineraryItemFormInput } from '@/features/itinerary/schemas';
 import { ConflictAlertBanner } from '@/features/sync/components/conflict-alert-banner';
+import { TripMapModal } from '@/features/maps/components/trip-map-modal';
 import { SyncStatusPill } from '@/features/trips/components/sync-status-pill';
 import { TravelDatesModal } from '@/features/trips/components/travel-dates-modal';
 import { getTripThemeSwatch } from '@/features/trips/constants';
@@ -87,6 +88,7 @@ export default function TripDashboardScreen() {
   const [editingItem, setEditingItem] = useState<ItineraryItem | null>(null);
   const [modalInitialDay, setModalInitialDay] = useState<string | null>(null);
   const [datesModalVisible, setDatesModalVisible] = useState(false);
+  const [mapModalVisible, setMapModalVisible] = useState(false);
 
   const trip = tripQuery.data;
   const items = useMemo(() => itineraryQuery.data ?? [], [itineraryQuery.data]);
@@ -487,6 +489,16 @@ export default function TripDashboardScreen() {
 
                 <Pressable
                   accessibilityRole="button"
+                  onPress={() => setMapModalVisible(true)}
+                  style={[styles.quickActionPill, { backgroundColor: theme.pillMuted }]}>
+                  <Ionicons name="map-outline" size={14} color={theme.text} />
+                  <ThemedText style={[styles.quickActionText, { color: theme.text }]}>
+                    Map
+                  </ThemedText>
+                </Pressable>
+
+                <Pressable
+                  accessibilityRole="button"
                   onPress={() => setDatesModalVisible(true)}
                   style={[styles.quickActionPill, { backgroundColor: theme.pillMuted }]}>
                   <Ionicons name="calendar-outline" size={14} color={theme.text} />
@@ -715,6 +727,14 @@ export default function TripDashboardScreen() {
         isSaving={updateDatesMutation.isPending}
         onClose={() => setDatesModalVisible(false)}
         onSave={handleSaveDates}
+      />
+
+      {/* Interactive Trip Route Map Modal */}
+      <TripMapModal
+        visible={mapModalVisible}
+        trip={trip}
+        items={items}
+        onClose={() => setMapModalVisible(false)}
       />
     </View>
   );

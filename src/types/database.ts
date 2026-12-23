@@ -52,6 +52,10 @@ export type TripCoverTheme = 'sky' | 'lagoon' | 'sunset' | 'blossom' | 'sand' | 
 
 export type TripMemberRole = 'owner' | 'editor' | 'viewer';
 
+export type IslandGroup = 'luzon' | 'visayas' | 'mindanao' | 'international';
+
+export type VisitedProvinceStatus = 'visited' | 'wishlist';
+
 export type ItineraryCategory =
   | 'flight'
   | 'stay'
@@ -76,6 +80,10 @@ export type Trip = {
   currency: string;
   travelers_count: number;
   notes: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  google_place_id?: string | null;
+  province_code?: string | null;
   version: number;
   deleted_at: string | null;
   created_at: string;
@@ -96,6 +104,10 @@ export type TripInsert = {
   currency?: string;
   travelers_count?: number;
   notes?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  google_place_id?: string | null;
+  province_code?: string | null;
   version?: number;
   deleted_at?: string | null;
   created_at?: string;
@@ -114,6 +126,10 @@ export type TripUpdate = {
   currency?: string;
   travelers_count?: number;
   notes?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  google_place_id?: string | null;
+  province_code?: string | null;
   version?: number;
   deleted_at?: string | null;
   updated_at?: string;
@@ -148,6 +164,9 @@ export type ItineraryItem = {
   title: string;
   category: ItineraryCategory;
   location_name: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  google_place_id?: string | null;
   notes: string | null;
   estimated_cost: number | null;
   booking_ref: string | null;
@@ -168,6 +187,9 @@ export type ItineraryItemInsert = {
   title: string;
   category?: ItineraryCategory;
   location_name?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  google_place_id?: string | null;
   notes?: string | null;
   estimated_cost?: number | null;
   booking_ref?: string | null;
@@ -185,6 +207,9 @@ export type ItineraryItemUpdate = {
   title?: string;
   category?: ItineraryCategory;
   location_name?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  google_place_id?: string | null;
   notes?: string | null;
   estimated_cost?: number | null;
   booking_ref?: string | null;
@@ -193,6 +218,64 @@ export type ItineraryItemUpdate = {
   version?: number;
   deleted_at?: string | null;
   updated_at?: string;
+};
+
+export type VisitedProvince = {
+  id: string;
+  user_id: string;
+  province_code: string;
+  country_code: string;
+  province_name: string;
+  island_group: IslandGroup;
+  status: VisitedProvinceStatus;
+  first_visited_at: string | null;
+  last_visited_at: string | null;
+  visit_count: number;
+  rating: number | null;
+  notes: string | null;
+  version: number;
+  deleted_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type VisitedProvinceInsert = {
+  id?: string;
+  user_id: string;
+  province_code: string;
+  country_code?: string;
+  province_name: string;
+  island_group?: IslandGroup;
+  status?: VisitedProvinceStatus;
+  first_visited_at?: string | null;
+  last_visited_at?: string | null;
+  visit_count?: number;
+  rating?: number | null;
+  notes?: string | null;
+  version?: number;
+  deleted_at?: string | null;
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type VisitedProvinceUpdate = {
+  province_name?: string;
+  island_group?: IslandGroup;
+  status?: VisitedProvinceStatus;
+  first_visited_at?: string | null;
+  last_visited_at?: string | null;
+  visit_count?: number;
+  rating?: number | null;
+  notes?: string | null;
+  version?: number;
+  deleted_at?: string | null;
+  updated_at?: string;
+};
+
+export type VersionedVisitedProvinceUpsertResult = {
+  status: 'applied' | 'conflict';
+  province: VisitedProvince;
+  server_version: number;
 };
 
 export type VersionedTripUpsertResult = {
@@ -250,6 +333,12 @@ export type Database = {
           },
         ];
       };
+      visited_provinces: {
+        Row: VisitedProvince;
+        Insert: VisitedProvinceInsert;
+        Update: VisitedProvinceUpdate;
+        Relationships: [];
+      };
     };
     Views: Record<string, never>;
     Functions: {
@@ -278,6 +367,14 @@ export type Database = {
           p_idempotency_key?: string | null;
         };
         Returns: VersionedItineraryUpsertResult;
+      };
+      upsert_visited_province_versioned: {
+        Args: {
+          p_payload: Record<string, unknown>;
+          p_expected_version?: number | null;
+          p_idempotency_key?: string | null;
+        };
+        Returns: VersionedVisitedProvinceUpsertResult;
       };
     };
     Enums: Record<string, never>;

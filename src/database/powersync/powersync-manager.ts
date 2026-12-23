@@ -17,6 +17,7 @@ import {
   localTravelStore,
   type LocalItineraryItemRecord,
   type LocalTripRecord,
+  type LocalVisitedProvinceRecord,
 } from '@/database/local-store';
 import {
   DEFAULT_POWERSYNC_TRANSPORT,
@@ -34,13 +35,14 @@ import {
   type PowerSyncItineraryRow,
   type PowerSyncTripMemberRow,
   type PowerSyncTripRow,
+  type PowerSyncVisitedProvinceRow,
 } from '@/database/powersync/schema';
 import { TaravelPowerSyncConnector } from '@/database/powersync/supabase-connector';
 import { generateUuid } from '@/database/uuid';
 import { queryClient } from '@/services/query-client';
 import { useAuthStore } from '@/stores/auth-store';
 import { useSyncStore } from '@/stores/sync-store';
-import type { ItineraryItem, Trip, TripMember } from '@/types/database';
+import type { ItineraryItem, Trip, TripMember, VisitedProvince } from '@/types/database';
 
 export interface PowerSyncRuntimeInfo {
   configured: boolean;
@@ -58,6 +60,8 @@ let activeUserId: string | null = null;
 let statusUnsubscribe: (() => void) | null = null;
 let watchAbortController: AbortController | null = null;
 let mirrorDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+let mirrorInFlightPromise: Promise<boolean> | null = null;
+let mirrorPendingUserId: string | null = null;
 let powerSyncCircuitBrokenReason: string | null = null;
 let preferredTransport: PowerSyncTransportMode = DEFAULT_POWERSYNC_TRANSPORT;
 let activeTransport: PowerSyncTransportMode = DEFAULT_POWERSYNC_TRANSPORT;
@@ -185,22 +189,79 @@ function powerSyncRowToMember(row: PowerSyncTripMemberRow): TripMember {
   };
 }
 
+function powerSyncRowToVisitedProvince(row: PowerSyncVisitedProvinceRow): VisitedProvince {
+  return {
+    id: row.id,
+    user_id: row.user_id ?? '',
+    province_code: (row.province_code ?? '').toUpperCase(),
+    country_code: row.country_code ?? 'PH',
+    province_name: row.province_name ?? '',
+    island_group: (row.island_group as VisitedProvince['island_group']) || 'luzon',
+    status: (row.status as VisitedProvince['status']) || 'visited',
+    first_visited_at: row.first_visited_at ?? null,
+    last_visited_at: row.last_visited_at ?? null,
+    visit_count: Number(row.visit_count) || 1,
+    rating: row.rating === null || row.rating === undefined ? null : Number(row.rating),
+    notes: row.notes ?? null,
+    version: Number(row.version) || 1,
+    deleted_at: row.deleted_at ?? null,
+    created_at: row.created_at ?? new Date().toISOString(),
+    updated_at: row.updated_at ?? new Date().toISOString(),
+  };
+}
+
 /**
  * Reconciles live PowerSync SQLite rows into the unified `localTravelStore` using
  * deterministic 3-way conflict detection so real-time PowerSync updates never clobber
- * pending offline edits.
+ * pending offline edits. Coalesced to a single in-flight pass to avoid redundant I/O.
  */
 export async function mirrorPowerSyncSnapshotToLocalStore(userId: string): Promise<boolean> {
   if (!powerSyncDb) {
     return false;
   }
 
+  if (mirrorInFlightPromise) {
+    mirrorPendingUserId = userId;
+    return mirrorInFlightPromise;
+  }
+
+  const runLoop = async (): Promise<boolean> => {
+    let anyChanged = false;
+    let currentUserId: string | null = userId;
+
+    while (currentUserId && powerSyncDb && activeUserId === currentUserId) {
+      mirrorPendingUserId = null;
+      const passChanged = await runPowerSyncMirrorPass(currentUserId);
+      if (passChanged) {
+        anyChanged = true;
+      }
+      currentUserId = mirrorPendingUserId;
+    }
+
+    return anyChanged;
+  };
+
+  mirrorInFlightPromise = runLoop().finally(() => {
+    mirrorInFlightPromise = null;
+  });
+
+  return mirrorInFlightPromise;
+}
+
+async function runPowerSyncMirrorPass(userId: string): Promise<boolean> {
+  if (!powerSyncDb) {
+    return false;
+  }
+
   let changed = false;
 
-  const [psTrips, psMembers, psItems] = await Promise.all([
+  const [psTrips, psMembers, psItems, psProvinces] = await Promise.all([
     powerSyncDb.getAll<PowerSyncTripRow>('SELECT * FROM trips'),
     powerSyncDb.getAll<PowerSyncTripMemberRow>('SELECT * FROM trip_members'),
     powerSyncDb.getAll<PowerSyncItineraryRow>('SELECT * FROM itinerary_items'),
+    powerSyncDb
+      .getAll<PowerSyncVisitedProvinceRow>('SELECT * FROM visited_provinces')
+      .catch(() => [] as PowerSyncVisitedProvinceRow[]),
   ]);
 
   if (psMembers.length > 0) {
@@ -368,6 +429,40 @@ export async function mirrorPowerSyncSnapshotToLocalStore(userId: string): Promi
     await localTravelStore.upsertItineraryItemsBatch(itemsToSave);
   }
 
+  const provincesToSave: LocalVisitedProvinceRecord[] = [];
+  for (const psRow of psProvinces) {
+    const serverProvince = powerSyncRowToVisitedProvince(psRow);
+    if (!serverProvince.province_code) {
+      continue;
+    }
+    const localProvince = await localTravelStore.getVisitedProvinceByCode(
+      userId,
+      serverProvince.province_code
+    );
+    if (
+      !localProvince ||
+      localProvince.sync_status === 'synced' ||
+      serverProvince.version > localProvince.version
+    ) {
+      if (
+        !localProvince ||
+        localProvince.version !== serverProvince.version ||
+        localProvince.updated_at !== serverProvince.updated_at ||
+        localProvince.deleted_at !== serverProvince.deleted_at
+      ) {
+        provincesToSave.push({
+          ...serverProvince,
+          sync_status: 'synced',
+        });
+        changed = true;
+      }
+    }
+  }
+
+  if (provincesToSave.length > 0) {
+    await localTravelStore.upsertVisitedProvincesBatch(provincesToSave);
+  }
+
   if (changed) {
     const [pendingCount, conflictCount] = await Promise.all([
       localTravelStore.countPendingOutbox(userId),
@@ -376,6 +471,7 @@ export async function mirrorPowerSyncSnapshotToLocalStore(userId: string): Promi
     useSyncStore.getState().setSyncStats({ pendingCount, conflictCount });
     void queryClient.invalidateQueries({ queryKey: ['trips', userId] });
     void queryClient.invalidateQueries({ queryKey: ['itinerary'] });
+    void queryClient.invalidateQueries({ queryKey: ['visited-provinces', userId] });
     void queryClient.invalidateQueries({ queryKey: ['sync'] });
   }
 
@@ -616,7 +712,12 @@ export async function startPowerSync(
           mirrorDebounceTimer = setTimeout(() => {
             mirrorDebounceTimer = null;
             if (activeUserId) {
-              void mirrorPowerSyncSnapshotToLocalStore(activeUserId);
+              void mirrorPowerSyncSnapshotToLocalStore(activeUserId).catch((mirrorError) => {
+                console.warn(
+                  '[PowerSync] Background local mirror failed:',
+                  extractErrorMessage(mirrorError)
+                );
+              });
             }
           }, 250);
         },
@@ -683,6 +784,7 @@ export async function stopPowerSync(options?: {
     clearTimeout(mirrorDebounceTimer);
     mirrorDebounceTimer = null;
   }
+  mirrorPendingUserId = null;
   if (watchAbortController) {
     watchAbortController.abort();
     watchAbortController = null;
