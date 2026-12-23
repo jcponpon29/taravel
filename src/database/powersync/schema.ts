@@ -5,6 +5,10 @@ export const POWERSYNC_TABLE_NAMES = [
   'trip_members',
   'itinerary_items',
   'visited_provinces',
+  'trip_budgets',
+  'trip_participants',
+  'trip_expenses',
+  'expense_settlements',
 ] as const;
 export type PowerSyncTableName = (typeof POWERSYNC_TABLE_NAMES)[number];
 
@@ -120,11 +124,107 @@ const visitedProvincesTable = new Table(
   }
 );
 
+const tripBudgetsTable = new Table(
+  {
+    trip_id: column.text,
+    category: column.text,
+    limit_cents: column.integer,
+    currency: column.text,
+    alert_threshold_pct: column.integer,
+    version: column.integer,
+    deleted_at: column.text,
+    created_at: column.text,
+    updated_at: column.text,
+  },
+  {
+    indexes: {
+      trip_category: ['trip_id', 'category'],
+    },
+  }
+);
+
+const tripParticipantsTable = new Table(
+  {
+    trip_id: column.text,
+    user_id: column.text,
+    display_name: column.text,
+    avatar_emoji: column.text,
+    avatar_color: column.text,
+    is_trip_owner: column.integer,
+    version: column.integer,
+    deleted_at: column.text,
+    created_at: column.text,
+    updated_at: column.text,
+  },
+  {
+    indexes: {
+      trip: ['trip_id'],
+    },
+  }
+);
+
+const tripExpensesTable = new Table(
+  {
+    trip_id: column.text,
+    created_by: column.text,
+    itinerary_item_id: column.text,
+    title: column.text,
+    category: column.text,
+    amount_cents: column.integer,
+    currency: column.text,
+    exchange_rate: column.real,
+    converted_amount_cents: column.integer,
+    expense_date: column.text,
+    paid_by_participant_id: column.text,
+    split_type: column.text,
+    splits_json: column.text,
+    payment_method: column.text,
+    notes: column.text,
+    version: column.integer,
+    deleted_at: column.text,
+    created_at: column.text,
+    updated_at: column.text,
+  },
+  {
+    indexes: {
+      trip_date: ['trip_id', 'expense_date'],
+      trip_category: ['trip_id', 'category'],
+    },
+  }
+);
+
+const expenseSettlementsTable = new Table(
+  {
+    trip_id: column.text,
+    created_by: column.text,
+    from_participant_id: column.text,
+    to_participant_id: column.text,
+    amount_cents: column.integer,
+    currency: column.text,
+    settlement_date: column.text,
+    payment_method: column.text,
+    notes: column.text,
+    version: column.integer,
+    deleted_at: column.text,
+    created_at: column.text,
+    updated_at: column.text,
+  },
+  {
+    indexes: {
+      trip_date: ['trip_id', 'settlement_date'],
+    },
+  }
+);
+
 export const TaravelPowerSyncSchema = new Schema({
   trips: tripsTable,
   trip_members: tripMembersTable,
   itinerary_items: itineraryItemsTable,
   visited_provinces: visitedProvincesTable,
+  trip_budgets: tripBudgetsTable,
+  trip_participants: tripParticipantsTable,
+  trip_expenses: tripExpensesTable,
+  expense_settlements: expenseSettlementsTable,
 });
 
 export type PowerSyncDatabaseSchema = (typeof TaravelPowerSyncSchema)['types'];
@@ -132,3 +232,7 @@ export type PowerSyncTripRow = PowerSyncDatabaseSchema['trips'];
 export type PowerSyncTripMemberRow = PowerSyncDatabaseSchema['trip_members'];
 export type PowerSyncItineraryRow = PowerSyncDatabaseSchema['itinerary_items'];
 export type PowerSyncVisitedProvinceRow = PowerSyncDatabaseSchema['visited_provinces'];
+export type PowerSyncTripBudgetRow = PowerSyncDatabaseSchema['trip_budgets'];
+export type PowerSyncTripParticipantRow = PowerSyncDatabaseSchema['trip_participants'];
+export type PowerSyncTripExpenseRow = PowerSyncDatabaseSchema['trip_expenses'];
+export type PowerSyncExpenseSettlementRow = PowerSyncDatabaseSchema['expense_settlements'];

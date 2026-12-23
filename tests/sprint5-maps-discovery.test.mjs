@@ -272,7 +272,7 @@ describe('Sprint 5: Curated Offline Discovery Catalog & SQLite v3 Migrations', (
 
     const finalVersion = await runSqliteMigrations(fakeDb);
     assert.equal(finalVersion, CURRENT_SQLITE_SCHEMA_VERSION);
-    assert.equal(finalVersion, 3);
+    assert.ok(finalVersion >= 3);
     assert.ok(executedSql.some((s) => s.includes('CREATE TABLE IF NOT EXISTS local_visited_provinces')));
     assert.ok(executedSql.some((s) => s.includes('CREATE TABLE IF NOT EXISTS local_places_cache')));
     assert.ok(executedSql.some((s) => s.includes('CREATE TABLE IF NOT EXISTS local_offline_map_packs')));

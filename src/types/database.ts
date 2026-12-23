@@ -66,6 +66,29 @@ export type ItineraryCategory =
   | 'shopping'
   | 'other';
 
+export type ExpenseCategory =
+  | 'food'
+  | 'stay'
+  | 'transport'
+  | 'flights'
+  | 'activities'
+  | 'shopping'
+  | 'essentials'
+  | 'other';
+
+export type BudgetCategoryKey = 'overall' | ExpenseCategory;
+
+export type ExpenseSplitType = 'equal' | 'exact' | 'percentage' | 'shares';
+
+export type PaymentMethod = 'cash' | 'card' | 'ewallet' | 'bank';
+
+export type ExpenseSplitEntry = {
+  participant_id: string;
+  amount_cents: number;
+  percentage?: number | null;
+  shares?: number | null;
+};
+
 export type Trip = {
   id: string;
   owner_id: string;
@@ -278,6 +301,215 @@ export type VersionedVisitedProvinceUpsertResult = {
   server_version: number;
 };
 
+export type TripBudget = {
+  id: string;
+  trip_id: string;
+  category: BudgetCategoryKey;
+  limit_cents: number;
+  currency: string;
+  alert_threshold_pct: number;
+  version: number;
+  deleted_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type TripBudgetInsert = {
+  id?: string;
+  trip_id: string;
+  category: BudgetCategoryKey;
+  limit_cents: number;
+  currency?: string;
+  alert_threshold_pct?: number;
+  version?: number;
+  deleted_at?: string | null;
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type TripBudgetUpdate = {
+  limit_cents?: number;
+  currency?: string;
+  alert_threshold_pct?: number;
+  version?: number;
+  deleted_at?: string | null;
+  updated_at?: string;
+};
+
+export type TripParticipant = {
+  id: string;
+  trip_id: string;
+  user_id: string | null;
+  display_name: string;
+  avatar_emoji: string;
+  avatar_color: string;
+  is_trip_owner: boolean;
+  version: number;
+  deleted_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type TripParticipantInsert = {
+  id?: string;
+  trip_id: string;
+  user_id?: string | null;
+  display_name: string;
+  avatar_emoji?: string;
+  avatar_color?: string;
+  is_trip_owner?: boolean;
+  version?: number;
+  deleted_at?: string | null;
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type TripParticipantUpdate = {
+  display_name?: string;
+  avatar_emoji?: string;
+  avatar_color?: string;
+  is_trip_owner?: boolean;
+  version?: number;
+  deleted_at?: string | null;
+  updated_at?: string;
+};
+
+export type TripExpense = {
+  id: string;
+  trip_id: string;
+  created_by: string;
+  itinerary_item_id: string | null;
+  title: string;
+  category: ExpenseCategory;
+  amount_cents: number;
+  currency: string;
+  exchange_rate: number;
+  converted_amount_cents: number;
+  expense_date: string;
+  paid_by_participant_id: string;
+  split_type: ExpenseSplitType;
+  splits_json: string;
+  payment_method: PaymentMethod;
+  notes: string | null;
+  version: number;
+  deleted_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type TripExpenseInsert = {
+  id?: string;
+  trip_id: string;
+  created_by: string;
+  itinerary_item_id?: string | null;
+  title: string;
+  category?: ExpenseCategory;
+  amount_cents: number;
+  currency?: string;
+  exchange_rate?: number;
+  converted_amount_cents: number;
+  expense_date: string;
+  paid_by_participant_id: string;
+  split_type?: ExpenseSplitType;
+  splits_json?: string;
+  payment_method?: PaymentMethod;
+  notes?: string | null;
+  version?: number;
+  deleted_at?: string | null;
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type TripExpenseUpdate = {
+  itinerary_item_id?: string | null;
+  title?: string;
+  category?: ExpenseCategory;
+  amount_cents?: number;
+  currency?: string;
+  exchange_rate?: number;
+  converted_amount_cents?: number;
+  expense_date?: string;
+  paid_by_participant_id?: string;
+  split_type?: ExpenseSplitType;
+  splits_json?: string;
+  payment_method?: PaymentMethod;
+  notes?: string | null;
+  version?: number;
+  deleted_at?: string | null;
+  updated_at?: string;
+};
+
+export type ExpenseSettlement = {
+  id: string;
+  trip_id: string;
+  created_by: string;
+  from_participant_id: string;
+  to_participant_id: string;
+  amount_cents: number;
+  currency: string;
+  settlement_date: string;
+  payment_method: PaymentMethod;
+  notes: string | null;
+  version: number;
+  deleted_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type ExpenseSettlementInsert = {
+  id?: string;
+  trip_id: string;
+  created_by: string;
+  from_participant_id: string;
+  to_participant_id: string;
+  amount_cents: number;
+  currency?: string;
+  settlement_date: string;
+  payment_method?: PaymentMethod;
+  notes?: string | null;
+  version?: number;
+  deleted_at?: string | null;
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type ExpenseSettlementUpdate = {
+  from_participant_id?: string;
+  to_participant_id?: string;
+  amount_cents?: number;
+  currency?: string;
+  settlement_date?: string;
+  payment_method?: PaymentMethod;
+  notes?: string | null;
+  version?: number;
+  deleted_at?: string | null;
+  updated_at?: string;
+};
+
+export type VersionedTripBudgetUpsertResult = {
+  status: 'applied' | 'conflict';
+  budget: TripBudget;
+  server_version: number;
+};
+
+export type VersionedTripParticipantUpsertResult = {
+  status: 'applied' | 'conflict';
+  participant: TripParticipant;
+  server_version: number;
+};
+
+export type VersionedTripExpenseUpsertResult = {
+  status: 'applied' | 'conflict';
+  expense: TripExpense;
+  server_version: number;
+};
+
+export type VersionedExpenseSettlementUpsertResult = {
+  status: 'applied' | 'conflict';
+  settlement: ExpenseSettlement;
+  server_version: number;
+};
+
 export type VersionedTripUpsertResult = {
   status: 'applied' | 'conflict';
   trip: Trip;
@@ -339,6 +571,62 @@ export type Database = {
         Update: VisitedProvinceUpdate;
         Relationships: [];
       };
+      trip_budgets: {
+        Row: TripBudget;
+        Insert: TripBudgetInsert;
+        Update: TripBudgetUpdate;
+        Relationships: [
+          {
+            foreignKeyName: 'trip_budgets_trip_id_fkey';
+            columns: ['trip_id'];
+            isOneToOne: false;
+            referencedRelation: 'trips';
+            referencedColumns: ['id'];
+          },
+        ];
+      };
+      trip_participants: {
+        Row: TripParticipant;
+        Insert: TripParticipantInsert;
+        Update: TripParticipantUpdate;
+        Relationships: [
+          {
+            foreignKeyName: 'trip_participants_trip_id_fkey';
+            columns: ['trip_id'];
+            isOneToOne: false;
+            referencedRelation: 'trips';
+            referencedColumns: ['id'];
+          },
+        ];
+      };
+      trip_expenses: {
+        Row: TripExpense;
+        Insert: TripExpenseInsert;
+        Update: TripExpenseUpdate;
+        Relationships: [
+          {
+            foreignKeyName: 'trip_expenses_trip_id_fkey';
+            columns: ['trip_id'];
+            isOneToOne: false;
+            referencedRelation: 'trips';
+            referencedColumns: ['id'];
+          },
+        ];
+      };
+      expense_settlements: {
+        Row: ExpenseSettlement;
+        Insert: ExpenseSettlementInsert;
+        Update: ExpenseSettlementUpdate;
+        Relationships: [
+          {
+            foreignKeyName: 'expense_settlements_trip_id_fkey';
+            columns: ['trip_id'];
+            isOneToOne: false;
+            referencedRelation: 'trips';
+            referencedColumns: ['id'];
+          },
+        ];
+      };
     };
     Views: Record<string, never>;
     Functions: {
@@ -375,6 +663,38 @@ export type Database = {
           p_idempotency_key?: string | null;
         };
         Returns: VersionedVisitedProvinceUpsertResult;
+      };
+      upsert_trip_budget_versioned: {
+        Args: {
+          p_payload: Record<string, unknown>;
+          p_expected_version?: number | null;
+          p_idempotency_key?: string | null;
+        };
+        Returns: VersionedTripBudgetUpsertResult;
+      };
+      upsert_trip_participant_versioned: {
+        Args: {
+          p_payload: Record<string, unknown>;
+          p_expected_version?: number | null;
+          p_idempotency_key?: string | null;
+        };
+        Returns: VersionedTripParticipantUpsertResult;
+      };
+      upsert_trip_expense_versioned: {
+        Args: {
+          p_payload: Record<string, unknown>;
+          p_expected_version?: number | null;
+          p_idempotency_key?: string | null;
+        };
+        Returns: VersionedTripExpenseUpsertResult;
+      };
+      upsert_expense_settlement_versioned: {
+        Args: {
+          p_payload: Record<string, unknown>;
+          p_expected_version?: number | null;
+          p_idempotency_key?: string | null;
+        };
+        Returns: VersionedExpenseSettlementUpsertResult;
       };
     };
     Enums: Record<string, never>;

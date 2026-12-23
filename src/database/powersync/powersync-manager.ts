@@ -15,7 +15,11 @@ import {
 } from '@/database/conflict-resolver';
 import {
   localTravelStore,
+  type LocalExpenseSettlementRecord,
   type LocalItineraryItemRecord,
+  type LocalTripBudgetRecord,
+  type LocalTripExpenseRecord,
+  type LocalTripParticipantRecord,
   type LocalTripRecord,
   type LocalVisitedProvinceRecord,
 } from '@/database/local-store';
@@ -32,8 +36,12 @@ import {
 import {
   POWERSYNC_TABLE_NAMES,
   TaravelPowerSyncSchema,
+  type PowerSyncExpenseSettlementRow,
   type PowerSyncItineraryRow,
+  type PowerSyncTripBudgetRow,
+  type PowerSyncTripExpenseRow,
   type PowerSyncTripMemberRow,
+  type PowerSyncTripParticipantRow,
   type PowerSyncTripRow,
   type PowerSyncVisitedProvinceRow,
 } from '@/database/powersync/schema';
@@ -42,7 +50,16 @@ import { generateUuid } from '@/database/uuid';
 import { queryClient } from '@/services/query-client';
 import { useAuthStore } from '@/stores/auth-store';
 import { useSyncStore } from '@/stores/sync-store';
-import type { ItineraryItem, Trip, TripMember, VisitedProvince } from '@/types/database';
+import type {
+  ExpenseSettlement,
+  ItineraryItem,
+  Trip,
+  TripBudget,
+  TripExpense,
+  TripMember,
+  TripParticipant,
+  VisitedProvince,
+} from '@/types/database';
 
 export interface PowerSyncRuntimeInfo {
   configured: boolean;
@@ -210,6 +227,81 @@ function powerSyncRowToVisitedProvince(row: PowerSyncVisitedProvinceRow): Visite
   };
 }
 
+function powerSyncRowToTripBudget(row: PowerSyncTripBudgetRow): TripBudget {
+  return {
+    id: row.id,
+    trip_id: row.trip_id ?? '',
+    category: (row.category as TripBudget['category']) || 'overall',
+    limit_cents: Number(row.limit_cents) || 0,
+    currency: row.currency ?? 'PHP',
+    alert_threshold_pct: Number(row.alert_threshold_pct) || 80,
+    version: Number(row.version) || 1,
+    deleted_at: row.deleted_at ?? null,
+    created_at: row.created_at ?? new Date().toISOString(),
+    updated_at: row.updated_at ?? new Date().toISOString(),
+  };
+}
+
+function powerSyncRowToTripParticipant(row: PowerSyncTripParticipantRow): TripParticipant {
+  return {
+    id: row.id,
+    trip_id: row.trip_id ?? '',
+    user_id: row.user_id ?? null,
+    display_name: row.display_name ?? 'Traveler',
+    avatar_emoji: row.avatar_emoji ?? '🧳',
+    avatar_color: row.avatar_color ?? '#0A7CFF',
+    is_trip_owner: Boolean(row.is_trip_owner),
+    version: Number(row.version) || 1,
+    deleted_at: row.deleted_at ?? null,
+    created_at: row.created_at ?? new Date().toISOString(),
+    updated_at: row.updated_at ?? new Date().toISOString(),
+  };
+}
+
+function powerSyncRowToTripExpense(row: PowerSyncTripExpenseRow): TripExpense {
+  return {
+    id: row.id,
+    trip_id: row.trip_id ?? '',
+    created_by: row.created_by ?? '',
+    itinerary_item_id: row.itinerary_item_id ?? null,
+    title: row.title ?? 'Expense',
+    category: (row.category as TripExpense['category']) || 'food',
+    amount_cents: Number(row.amount_cents) || 0,
+    currency: row.currency ?? 'PHP',
+    exchange_rate: Number(row.exchange_rate) || 1,
+    converted_amount_cents: Number(row.converted_amount_cents) || Number(row.amount_cents) || 0,
+    expense_date: row.expense_date ?? new Date().toISOString().slice(0, 10),
+    paid_by_participant_id: row.paid_by_participant_id ?? '',
+    split_type: (row.split_type as TripExpense['split_type']) || 'equal',
+    splits_json: row.splits_json ?? '[]',
+    payment_method: (row.payment_method as TripExpense['payment_method']) || 'cash',
+    notes: row.notes ?? null,
+    version: Number(row.version) || 1,
+    deleted_at: row.deleted_at ?? null,
+    created_at: row.created_at ?? new Date().toISOString(),
+    updated_at: row.updated_at ?? new Date().toISOString(),
+  };
+}
+
+function powerSyncRowToExpenseSettlement(row: PowerSyncExpenseSettlementRow): ExpenseSettlement {
+  return {
+    id: row.id,
+    trip_id: row.trip_id ?? '',
+    created_by: row.created_by ?? '',
+    from_participant_id: row.from_participant_id ?? '',
+    to_participant_id: row.to_participant_id ?? '',
+    amount_cents: Number(row.amount_cents) || 0,
+    currency: row.currency ?? 'PHP',
+    settlement_date: row.settlement_date ?? new Date().toISOString().slice(0, 10),
+    payment_method: (row.payment_method as ExpenseSettlement['payment_method']) || 'cash',
+    notes: row.notes ?? null,
+    version: Number(row.version) || 1,
+    deleted_at: row.deleted_at ?? null,
+    created_at: row.created_at ?? new Date().toISOString(),
+    updated_at: row.updated_at ?? new Date().toISOString(),
+  };
+}
+
 /**
  * Reconciles live PowerSync SQLite rows into the unified `localTravelStore` using
  * deterministic 3-way conflict detection so real-time PowerSync updates never clobber
@@ -255,13 +347,34 @@ async function runPowerSyncMirrorPass(userId: string): Promise<boolean> {
 
   let changed = false;
 
-  const [psTrips, psMembers, psItems, psProvinces] = await Promise.all([
+  const [
+    psTrips,
+    psMembers,
+    psItems,
+    psProvinces,
+    psBudgets,
+    psParticipants,
+    psExpenses,
+    psSettlements,
+  ] = await Promise.all([
     powerSyncDb.getAll<PowerSyncTripRow>('SELECT * FROM trips'),
     powerSyncDb.getAll<PowerSyncTripMemberRow>('SELECT * FROM trip_members'),
     powerSyncDb.getAll<PowerSyncItineraryRow>('SELECT * FROM itinerary_items'),
     powerSyncDb
       .getAll<PowerSyncVisitedProvinceRow>('SELECT * FROM visited_provinces')
       .catch(() => [] as PowerSyncVisitedProvinceRow[]),
+    powerSyncDb
+      .getAll<PowerSyncTripBudgetRow>('SELECT * FROM trip_budgets')
+      .catch(() => [] as PowerSyncTripBudgetRow[]),
+    powerSyncDb
+      .getAll<PowerSyncTripParticipantRow>('SELECT * FROM trip_participants')
+      .catch(() => [] as PowerSyncTripParticipantRow[]),
+    powerSyncDb
+      .getAll<PowerSyncTripExpenseRow>('SELECT * FROM trip_expenses')
+      .catch(() => [] as PowerSyncTripExpenseRow[]),
+    powerSyncDb
+      .getAll<PowerSyncExpenseSettlementRow>('SELECT * FROM expense_settlements')
+      .catch(() => [] as PowerSyncExpenseSettlementRow[]),
   ]);
 
   if (psMembers.length > 0) {
@@ -463,6 +576,109 @@ async function runPowerSyncMirrorPass(userId: string): Promise<boolean> {
     await localTravelStore.upsertVisitedProvincesBatch(provincesToSave);
   }
 
+  const budgetsToSave: LocalTripBudgetRecord[] = [];
+  for (const psRow of psBudgets) {
+    const serverBudget = powerSyncRowToTripBudget(psRow);
+    if (!serverBudget.trip_id) continue;
+    const localBudget = await localTravelStore.getTripBudgetByCategory(
+      serverBudget.trip_id,
+      serverBudget.category
+    );
+    if (
+      !localBudget ||
+      localBudget.sync_status === 'synced' ||
+      serverBudget.version > localBudget.version
+    ) {
+      if (
+        !localBudget ||
+        localBudget.version !== serverBudget.version ||
+        localBudget.updated_at !== serverBudget.updated_at ||
+        localBudget.deleted_at !== serverBudget.deleted_at
+      ) {
+        budgetsToSave.push({ ...serverBudget, sync_status: 'synced' });
+        changed = true;
+      }
+    }
+  }
+  if (budgetsToSave.length > 0) {
+    await localTravelStore.upsertTripBudgetsBatch(budgetsToSave);
+  }
+
+  const participantsToSave: LocalTripParticipantRecord[] = [];
+  for (const psRow of psParticipants) {
+    const serverParticipant = powerSyncRowToTripParticipant(psRow);
+    if (!serverParticipant.trip_id) continue;
+    const localParticipant = await localTravelStore.getTripParticipant(serverParticipant.id);
+    if (
+      !localParticipant ||
+      localParticipant.sync_status === 'synced' ||
+      serverParticipant.version > localParticipant.version
+    ) {
+      if (
+        !localParticipant ||
+        localParticipant.version !== serverParticipant.version ||
+        localParticipant.updated_at !== serverParticipant.updated_at ||
+        localParticipant.deleted_at !== serverParticipant.deleted_at
+      ) {
+        participantsToSave.push({ ...serverParticipant, sync_status: 'synced' });
+        changed = true;
+      }
+    }
+  }
+  if (participantsToSave.length > 0) {
+    await localTravelStore.upsertTripParticipantsBatch(participantsToSave);
+  }
+
+  const expensesToSave: LocalTripExpenseRecord[] = [];
+  for (const psRow of psExpenses) {
+    const serverExpense = powerSyncRowToTripExpense(psRow);
+    if (!serverExpense.trip_id) continue;
+    const localExpense = await localTravelStore.getTripExpense(serverExpense.id);
+    if (
+      !localExpense ||
+      localExpense.sync_status === 'synced' ||
+      serverExpense.version > localExpense.version
+    ) {
+      if (
+        !localExpense ||
+        localExpense.version !== serverExpense.version ||
+        localExpense.updated_at !== serverExpense.updated_at ||
+        localExpense.deleted_at !== serverExpense.deleted_at
+      ) {
+        expensesToSave.push({ ...serverExpense, sync_status: 'synced' });
+        changed = true;
+      }
+    }
+  }
+  if (expensesToSave.length > 0) {
+    await localTravelStore.upsertTripExpensesBatch(expensesToSave);
+  }
+
+  const settlementsToSave: LocalExpenseSettlementRecord[] = [];
+  for (const psRow of psSettlements) {
+    const serverSettlement = powerSyncRowToExpenseSettlement(psRow);
+    if (!serverSettlement.trip_id) continue;
+    const localSettlement = await localTravelStore.getExpenseSettlement(serverSettlement.id);
+    if (
+      !localSettlement ||
+      localSettlement.sync_status === 'synced' ||
+      serverSettlement.version > localSettlement.version
+    ) {
+      if (
+        !localSettlement ||
+        localSettlement.version !== serverSettlement.version ||
+        localSettlement.updated_at !== serverSettlement.updated_at ||
+        localSettlement.deleted_at !== serverSettlement.deleted_at
+      ) {
+        settlementsToSave.push({ ...serverSettlement, sync_status: 'synced' });
+        changed = true;
+      }
+    }
+  }
+  if (settlementsToSave.length > 0) {
+    await localTravelStore.upsertExpenseSettlementsBatch(settlementsToSave);
+  }
+
   if (changed) {
     const [pendingCount, conflictCount] = await Promise.all([
       localTravelStore.countPendingOutbox(userId),
@@ -471,6 +687,7 @@ async function runPowerSyncMirrorPass(userId: string): Promise<boolean> {
     useSyncStore.getState().setSyncStats({ pendingCount, conflictCount });
     void queryClient.invalidateQueries({ queryKey: ['trips', userId] });
     void queryClient.invalidateQueries({ queryKey: ['itinerary'] });
+    void queryClient.invalidateQueries({ queryKey: ['expenses'] });
     void queryClient.invalidateQueries({ queryKey: ['visited-provinces', userId] });
     void queryClient.invalidateQueries({ queryKey: ['sync'] });
   }

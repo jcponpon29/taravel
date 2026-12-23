@@ -83,6 +83,81 @@ streams:
         FROM itinerary_items
         WHERE trip_id IN owned_trip_ids
            OR trip_id IN member_trip_ids
+      - |
+        SELECT
+          id,
+          trip_id,
+          category,
+          limit_cents,
+          currency,
+          alert_threshold_pct,
+          version,
+          deleted_at,
+          created_at,
+          updated_at
+        FROM trip_budgets
+        WHERE trip_id IN owned_trip_ids
+           OR trip_id IN member_trip_ids
+      - |
+        SELECT
+          id,
+          trip_id,
+          user_id,
+          display_name,
+          avatar_emoji,
+          avatar_color,
+          is_trip_owner,
+          version,
+          deleted_at,
+          created_at,
+          updated_at
+        FROM trip_participants
+        WHERE trip_id IN owned_trip_ids
+           OR trip_id IN member_trip_ids
+      - |
+        SELECT
+          id,
+          trip_id,
+          created_by,
+          itinerary_item_id,
+          title,
+          category,
+          amount_cents,
+          currency,
+          exchange_rate,
+          converted_amount_cents,
+          expense_date,
+          paid_by_participant_id,
+          split_type,
+          splits_json,
+          payment_method,
+          notes,
+          version,
+          deleted_at,
+          created_at,
+          updated_at
+        FROM trip_expenses
+        WHERE trip_id IN owned_trip_ids
+           OR trip_id IN member_trip_ids
+      - |
+        SELECT
+          id,
+          trip_id,
+          created_by,
+          from_participant_id,
+          to_participant_id,
+          amount_cents,
+          currency,
+          settlement_date,
+          payment_method,
+          notes,
+          version,
+          deleted_at,
+          created_at,
+          updated_at
+        FROM expense_settlements
+        WHERE trip_id IN owned_trip_ids
+           OR trip_id IN member_trip_ids
 
   # Stream 3: Visited provinces & travel passport progress strictly scoped per user
   user_visited_provinces:

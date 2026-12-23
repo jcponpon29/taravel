@@ -16,8 +16,12 @@ import { supabase } from '@/services/supabase';
 const TABLE_UPLOAD_PRIORITY: Record<string, number> = {
   trips: 0,
   trip_members: 1,
-  itinerary_items: 2,
-  visited_provinces: 3,
+  trip_participants: 2,
+  trip_budgets: 3,
+  itinerary_items: 4,
+  trip_expenses: 5,
+  expense_settlements: 6,
+  visited_provinces: 7,
 };
 
 export interface PowerSyncConflictCallbackPayload {
@@ -265,6 +269,136 @@ export class TaravelPowerSyncConnector implements PowerSyncBackendConnector {
         .from('trip_members')
         .upsert(record as never, { onConflict: 'id' });
       if (error) {
+        throw error;
+      }
+      return;
+    }
+
+    if (op.table === 'trip_budgets') {
+      if (op.op === UpdateType.DELETE) {
+        const { error } = await supabase
+          .from('trip_budgets')
+          .update({ deleted_at: new Date().toISOString() })
+          .eq('id', op.id);
+        if (error) {
+          throw error;
+        }
+        return;
+      }
+      const { error } = await supabase.rpc('upsert_trip_budget_versioned', {
+        p_payload: record,
+        p_expected_version: expectedVersion,
+        p_idempotency_key: idempotencyKey,
+      });
+      if (error) {
+        if (isRpcMissingError(error)) {
+          const fallback = await supabase
+            .from('trip_budgets')
+            .upsert(record as never, { onConflict: 'trip_id,category' });
+          if (fallback.error) {
+            throw fallback.error;
+          }
+          return;
+        }
+        throw error;
+      }
+      return;
+    }
+
+    if (op.table === 'trip_participants') {
+      if (op.op === UpdateType.DELETE) {
+        const { error } = await supabase
+          .from('trip_participants')
+          .update({ deleted_at: new Date().toISOString() })
+          .eq('id', op.id);
+        if (error) {
+          throw error;
+        }
+        return;
+      }
+      const normalizedRecord: Record<string, unknown> = {
+        ...record,
+        ...(typeof record.is_trip_owner === 'number'
+          ? { is_trip_owner: Boolean(record.is_trip_owner) }
+          : {}),
+      };
+      const { error } = await supabase.rpc('upsert_trip_participant_versioned', {
+        p_payload: normalizedRecord,
+        p_expected_version: expectedVersion,
+        p_idempotency_key: idempotencyKey,
+      });
+      if (error) {
+        if (isRpcMissingError(error)) {
+          const fallback = await supabase
+            .from('trip_participants')
+            .upsert(normalizedRecord as never, { onConflict: 'id' });
+          if (fallback.error) {
+            throw fallback.error;
+          }
+          return;
+        }
+        throw error;
+      }
+      return;
+    }
+
+    if (op.table === 'trip_expenses') {
+      if (op.op === UpdateType.DELETE) {
+        const { error } = await supabase
+          .from('trip_expenses')
+          .update({ deleted_at: new Date().toISOString() })
+          .eq('id', op.id);
+        if (error) {
+          throw error;
+        }
+        return;
+      }
+      const { error } = await supabase.rpc('upsert_trip_expense_versioned', {
+        p_payload: record,
+        p_expected_version: expectedVersion,
+        p_idempotency_key: idempotencyKey,
+      });
+      if (error) {
+        if (isRpcMissingError(error)) {
+          const fallback = await supabase
+            .from('trip_expenses')
+            .upsert(record as never, { onConflict: 'id' });
+          if (fallback.error) {
+            throw fallback.error;
+          }
+          return;
+        }
+        throw error;
+      }
+      return;
+    }
+
+    if (op.table === 'expense_settlements') {
+      if (op.op === UpdateType.DELETE) {
+        const { error } = await supabase
+          .from('expense_settlements')
+          .update({ deleted_at: new Date().toISOString() })
+          .eq('id', op.id);
+        if (error) {
+          throw error;
+        }
+        return;
+      }
+      const { error } = await supabase.rpc('upsert_expense_settlement_versioned', {
+        p_payload: record,
+        p_expected_version: expectedVersion,
+        p_idempotency_key: idempotencyKey,
+      });
+      if (error) {
+        if (isRpcMissingError(error)) {
+          const fallback = await supabase
+            .from('expense_settlements')
+            .upsert(record as never, { onConflict: 'id' });
+          if (fallback.error) {
+            throw fallback.error;
+          }
+          return;
+        }
         throw error;
       }
     }

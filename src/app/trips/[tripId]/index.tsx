@@ -9,6 +9,7 @@ import {
   Pressable,
   RefreshControl,
   ScrollView,
+  StatusBar,
   StyleSheet,
   View,
 } from 'react-native';
@@ -18,8 +19,35 @@ import { ThemedText } from '@/components/themed-text';
 import { Button } from '@/components/ui/button';
 import { OfflineBanner } from '@/components/ui/offline-banner';
 import { MaxContentWidth, Spacing } from '@/constants/theme';
+import type { LocalTripExpenseRecord } from '@/database/local-store';
 import { syncTravelDataNow } from '@/database/sync-engine';
 import { SkyBackdrop } from '@/features/auth/components/sky-backdrop';
+import { BudgetSetupModal } from '@/features/expenses/components/budget-setup-modal';
+import { ExpenseFormModal } from '@/features/expenses/components/expense-form-modal';
+import { SettleUpModal } from '@/features/expenses/components/settle-up-modal';
+import { SquadManagerModal } from '@/features/expenses/components/squad-manager-modal';
+import { TripExpensesPanel } from '@/features/expenses/components/trip-expenses-panel';
+import {
+  computeCategoryBudgetBreakdown,
+  formatCents,
+  type SuggestedSettlementTransfer,
+} from '@/features/expenses/expense-utils';
+import {
+  useAddParticipantMutation,
+  useCreateExpenseMutation,
+  useDeleteExpenseMutation,
+  useDeleteSettlementMutation,
+  useRecordSettlementMutation,
+  useRemoveParticipantMutation,
+  useSaveBudgetPlanMutation,
+  useTripExpenseBundleQuery,
+  useUpdateExpenseMutation,
+} from '@/features/expenses/hooks/use-expenses';
+import type {
+  ExpenseFormInput,
+  ParticipantFormValues,
+  SettlementFormInput,
+} from '@/features/expenses/schemas';
 import { ItineraryDayCard } from '@/features/itinerary/components/itinerary-day-card';
 import { ItineraryItemModal } from '@/features/itinerary/components/itinerary-item-modal';
 import type { QuickStopTemplate } from '@/features/itinerary/constants';
@@ -59,9 +87,10 @@ import {
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useTheme } from '@/hooks/use-theme';
 import { useSyncStore } from '@/stores/sync-store';
-import type { ItineraryItem } from '@/types/database';
+import type { ExpenseCategory, ItineraryItem } from '@/types/database';
 
 type DayFilterKey = 'all' | 'unscheduled' | string;
+type TripDashboardSection = 'itinerary' | 'expenses';
 
 export default function TripDashboardScreen() {
   const theme = useTheme();
@@ -74,6 +103,7 @@ export default function TripDashboardScreen() {
   const isSyncing = useSyncStore((state) => state.isSyncing);
   const tripQuery = useTripQuery(tripId);
   const itineraryQuery = useTripItineraryQuery(tripId);
+  const expenseBundleQuery = useTripExpenseBundleQuery(tripId);
 
   const createStopMutation = useCreateItineraryItemMutation(tripId);
   const updateStopMutation = useUpdateItineraryItemMutation(tripId);
@@ -83,6 +113,16 @@ export default function TripDashboardScreen() {
   const deleteStopMutation = useDeleteItineraryItemMutation(tripId);
   const updateDatesMutation = useUpdateTripDatesMutation(tripId);
 
+  const createExpenseMutation = useCreateExpenseMutation(tripId);
+  const updateExpenseMutation = useUpdateExpenseMutation(tripId);
+  const deleteExpenseMutation = useDeleteExpenseMutation(tripId);
+  const saveBudgetPlanMutation = useSaveBudgetPlanMutation(tripId, tripQuery.data?.currency ?? 'PHP');
+  const addParticipantMutation = useAddParticipantMutation(tripId);
+  const removeParticipantMutation = useRemoveParticipantMutation(tripId);
+  const recordSettlementMutation = useRecordSettlementMutation(tripId);
+  const deleteSettlementMutation = useDeleteSettlementMutation(tripId);
+
+  const [activeSection, setActiveSection] = useState<TripDashboardSection>('itinerary');
   const [selectedDayFilter, setSelectedDayFilter] = useState<DayFilterKey>('all');
   const [itemModalVisible, setItemModalVisible] = useState(false);
   const [editingItem, setEditingItem] = useState<ItineraryItem | null>(null);
@@ -90,8 +130,30 @@ export default function TripDashboardScreen() {
   const [datesModalVisible, setDatesModalVisible] = useState(false);
   const [mapModalVisible, setMapModalVisible] = useState(false);
 
+  const [expenseModalVisible, setExpenseModalVisible] = useState(false);
+  const [editingExpense, setEditingExpense] = useState<LocalTripExpenseRecord | null>(null);
+  const [expenseDefaultCategory, setExpenseDefaultCategory] = useState<ExpenseCategory>('food');
+  const [budgetModalVisible, setBudgetModalVisible] = useState(false);
+  const [squadModalVisible, setSquadModalVisible] = useState(false);
+  const [squadError, setSquadError] = useState<string | null>(null);
+  const [settleModalVisible, setSettleModalVisible] = useState(false);
+  const [pendingTransfer, setPendingTransfer] = useState<SuggestedSettlementTransfer | null>(null);
+
   const trip = tripQuery.data;
   const items = useMemo(() => itineraryQuery.data ?? [], [itineraryQuery.data]);
+  const budgets = useMemo(() => expenseBundleQuery.data?.budgets ?? [], [expenseBundleQuery.data]);
+  const participants = useMemo(
+    () => expenseBundleQuery.data?.participants ?? [],
+    [expenseBundleQuery.data]
+  );
+  const expenses = useMemo(
+    () => expenseBundleQuery.data?.expenses ?? [],
+    [expenseBundleQuery.data]
+  );
+  const settlements = useMemo(
+    () => expenseBundleQuery.data?.settlements ?? [],
+    [expenseBundleQuery.data]
+  );
   const todayIso = useMemo(() => getTodayIsoDate(), []);
 
   const swatch = getTripThemeSwatch(trip?.cover_theme);
@@ -109,8 +171,19 @@ export default function TripDashboardScreen() {
 
   const grouped = useMemo(() => groupItineraryByDays(tripDays, items), [tripDays, items]);
   const stats = useMemo(() => computeItineraryStats(items), [items]);
+  const budgetOverview = useMemo(
+    () =>
+      computeCategoryBudgetBreakdown(expenses, budgets, {
+        tripDaysCount: Math.max(tripDays.length, 1),
+        travelersCount: Math.max(participants.length, trip?.travelers_count ?? 1),
+      }),
+    [expenses, budgets, tripDays.length, participants.length, trip?.travelers_count]
+  );
 
   const visibleDayGroups = useMemo<ItineraryDayGroup[]>(() => {
+    if (activeSection !== 'itinerary') {
+      return [];
+    }
     if (selectedDayFilter === 'unscheduled') {
       return [];
     }
@@ -118,11 +191,12 @@ export default function TripDashboardScreen() {
       return grouped.days;
     }
     return grouped.days.filter((g) => g.day.isoDate === selectedDayFilter);
-  }, [grouped.days, selectedDayFilter]);
+  }, [activeSection, grouped.days, selectedDayFilter]);
 
   const showUnscheduledSection =
-    selectedDayFilter === 'unscheduled' ||
-    (selectedDayFilter === 'all' && grouped.unscheduled.length > 0);
+    activeSection === 'itinerary' &&
+    (selectedDayFilter === 'unscheduled' ||
+      (selectedDayFilter === 'all' && grouped.unscheduled.length > 0));
 
   const openAddStopModal = useCallback(
     (dayIsoDate: string | null) => {
@@ -243,6 +317,116 @@ export default function TripDashboardScreen() {
     });
   };
 
+  const openAddExpenseModal = useCallback((defaultCategory: ExpenseCategory = 'food') => {
+    setEditingExpense(null);
+    setExpenseDefaultCategory(defaultCategory);
+    setExpenseModalVisible(true);
+  }, []);
+
+  const openEditExpenseModal = useCallback((expense: LocalTripExpenseRecord) => {
+    setEditingExpense(expense);
+    setExpenseDefaultCategory(expense.category);
+    setExpenseModalVisible(true);
+  }, []);
+
+  const handleSaveExpense = (input: ExpenseFormInput) => {
+    if (editingExpense) {
+      updateExpenseMutation.mutate(
+        { expenseId: editingExpense.id, input },
+        {
+          onSuccess: () => {
+            setExpenseModalVisible(false);
+            setEditingExpense(null);
+          },
+        }
+      );
+    } else {
+      createExpenseMutation.mutate(input, {
+        onSuccess: () => {
+          setExpenseModalVisible(false);
+        },
+      });
+    }
+  };
+
+  const handleDeleteExpense = (expenseId: string) => {
+    const runDelete = () => {
+      deleteExpenseMutation.mutate(expenseId, {
+        onSuccess: () => {
+          setExpenseModalVisible(false);
+          setEditingExpense(null);
+        },
+      });
+    };
+
+    if (Platform.OS === 'web') {
+      const ok =
+        typeof globalThis.confirm === 'function'
+          ? globalThis.confirm('Remove this expense from your trip budget?')
+          : true;
+      if (ok) {
+        runDelete();
+      }
+      return;
+    }
+
+    Alert.alert('Remove expense?', 'This expense will be removed and balances recalculated.', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Remove', style: 'destructive', onPress: runDelete },
+    ]);
+  };
+
+  const handleSaveBudgetPlan = (plan: {
+    overallLimitCents: number;
+    alertThresholdPct: number;
+    categoryLimits: Partial<Record<ExpenseCategory, number>>;
+  }) => {
+    saveBudgetPlanMutation.mutate(plan, {
+      onSuccess: () => {
+        setBudgetModalVisible(false);
+      },
+    });
+  };
+
+  const handleAddParticipant = (values: ParticipantFormValues) => {
+    setSquadError(null);
+    addParticipantMutation.mutate(values, {
+      onError: (err) => {
+        setSquadError(err instanceof Error ? err.message : 'Unable to add traveler.');
+      },
+    });
+  };
+
+  const handleRemoveParticipant = (participantId: string) => {
+    setSquadError(null);
+    removeParticipantMutation.mutate(participantId, {
+      onError: (err) => {
+        setSquadError(err instanceof Error ? err.message : 'Unable to remove traveler.');
+      },
+    });
+  };
+
+  const handleOpenSettleModal = useCallback((transfer: SuggestedSettlementTransfer | null) => {
+    setPendingTransfer(transfer);
+    setSettleModalVisible(true);
+  }, []);
+
+  const handleSaveSettlement = (input: SettlementFormInput) => {
+    recordSettlementMutation.mutate(input, {
+      onSuccess: () => {
+        setSettleModalVisible(false);
+        setPendingTransfer(null);
+      },
+    });
+  };
+
+  const handleDeleteSettlement = useCallback(
+    (settlementId: string) => {
+      deleteSettlementMutation.mutate(settlementId);
+    },
+    [deleteSettlementMutation]
+  );
+
   const renderDayCard = useCallback(
     ({ item }: { item: ItineraryDayGroup }) => (
       <ItineraryDayCard
@@ -328,8 +512,13 @@ export default function TripDashboardScreen() {
         contentContainerStyle={[
           styles.listContent,
           {
-            paddingTop: Math.max(insets.top, Spacing.three) + Spacing.two,
-            paddingBottom: insets.bottom + 96,
+            paddingTop:
+              Math.max(
+                insets.top,
+                Platform.OS === 'android' ? (StatusBar.currentHeight ?? 0) : 0,
+                Spacing.three
+              ) + Spacing.two,
+            paddingBottom: Math.max(insets.bottom, Spacing.three) + Spacing.four,
           },
         ]}
         ListHeaderComponent={
@@ -427,7 +616,7 @@ export default function TripDashboardScreen() {
                 ]}>
                 <View style={styles.datesBannerLeft}>
                   <Ionicons name="calendar-outline" size={16} color={accentColor} />
-                  <View>
+                  <View style={styles.datesBannerTextCol}>
                     <ThemedText style={[styles.datesBannerTitle, { color: theme.text }]}>
                       {timing.shortRangeLabel}
                     </ThemedText>
@@ -449,11 +638,20 @@ export default function TripDashboardScreen() {
                       ? 'Ready to plan your days'
                       : `${stats.completedStops} of ${stats.totalStops} stops completed`}
                   </ThemedText>
-                  {stats.totalEstimatedCost > 0 && (
+                  {budgetOverview.totalSpentCents > 0 ? (
+                    <Pressable onPress={() => setActiveSection('expenses')} hitSlop={6}>
+                      <ThemedText style={[styles.statsBudget, { color: accentColor }]}>
+                        {formatCents(budgetOverview.totalSpentCents, trip.currency)}
+                        {budgetOverview.overallLimitCents
+                          ? ` / ${formatCents(budgetOverview.overallLimitCents, trip.currency)}`
+                          : ' spent'}
+                      </ThemedText>
+                    </Pressable>
+                  ) : stats.totalEstimatedCost > 0 ? (
                     <ThemedText style={[styles.statsBudget, { color: accentColor }]}>
                       {formatCurrencyAmount(stats.totalEstimatedCost, trip.currency)} est.
                     </ThemedText>
-                  )}
+                  ) : null}
                 </View>
                 <View style={[styles.progressTrack, { backgroundColor: theme.pillMuted }]}>
                   <View
@@ -481,18 +679,31 @@ export default function TripDashboardScreen() {
               <View style={styles.quickActionRow}>
                 <Pressable
                   accessibilityRole="button"
-                  onPress={() => openAddStopModal(defaultDayForQuickAdd)}
-                  style={[styles.quickActionPill, { backgroundColor: accentColor }]}>
+                  onPress={() =>
+                    activeSection === 'expenses'
+                      ? openAddExpenseModal()
+                      : openAddStopModal(defaultDayForQuickAdd)
+                  }
+                  style={({ pressed }) => [
+                    styles.quickActionPill,
+                    styles.quickActionPrimaryPill,
+                    { backgroundColor: accentColor, opacity: pressed ? 0.88 : 1 },
+                  ]}>
                   <Ionicons name="add" size={16} color="#FFFFFF" />
-                  <ThemedText style={styles.quickActionPrimaryText}>Add stop</ThemedText>
+                  <ThemedText numberOfLines={1} style={styles.quickActionPrimaryText}>
+                    {activeSection === 'expenses' ? 'Expense' : 'Add stop'}
+                  </ThemedText>
                 </Pressable>
 
                 <Pressable
                   accessibilityRole="button"
                   onPress={() => setMapModalVisible(true)}
-                  style={[styles.quickActionPill, { backgroundColor: theme.pillMuted }]}>
+                  style={({ pressed }) => [
+                    styles.quickActionPill,
+                    { backgroundColor: theme.pillMuted, opacity: pressed ? 0.85 : 1 },
+                  ]}>
                   <Ionicons name="map-outline" size={14} color={theme.text} />
-                  <ThemedText style={[styles.quickActionText, { color: theme.text }]}>
+                  <ThemedText numberOfLines={1} style={[styles.quickActionText, { color: theme.text }]}>
                     Map
                   </ThemedText>
                 </Pressable>
@@ -500,31 +711,82 @@ export default function TripDashboardScreen() {
                 <Pressable
                   accessibilityRole="button"
                   onPress={() => setDatesModalVisible(true)}
-                  style={[styles.quickActionPill, { backgroundColor: theme.pillMuted }]}>
+                  style={({ pressed }) => [
+                    styles.quickActionPill,
+                    { backgroundColor: theme.pillMuted, opacity: pressed ? 0.85 : 1 },
+                  ]}>
                   <Ionicons name="calendar-outline" size={14} color={theme.text} />
-                  <ThemedText style={[styles.quickActionText, { color: theme.text }]}>
+                  <ThemedText numberOfLines={1} style={[styles.quickActionText, { color: theme.text }]}>
                     Dates
-                  </ThemedText>
-                </Pressable>
-
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() =>
-                    router.push({
-                      pathname: '/trips/[tripId]/edit',
-                      params: { tripId: trip.id },
-                    })
-                  }
-                  style={[styles.quickActionPill, { backgroundColor: theme.pillMuted }]}>
-                  <Ionicons name="options-outline" size={14} color={theme.text} />
-                  <ThemedText style={[styles.quickActionText, { color: theme.text }]}>
-                    Edit
                   </ThemedText>
                 </Pressable>
               </View>
             </View>
 
-            {/* Horizontal Day Selector Strip */}
+            {/* Primary Trip Workspace Switcher: Itinerary | Expenses */}
+            <View
+              style={[
+                styles.workspaceTabs,
+                { backgroundColor: theme.surfaceCard, borderColor: theme.border },
+              ]}>
+              <Pressable
+                accessibilityRole="tab"
+                accessibilityState={{ selected: activeSection === 'itinerary' }}
+                onPress={() => setActiveSection('itinerary')}
+                style={[
+                  styles.workspaceTabBtn,
+                  {
+                    backgroundColor:
+                      activeSection === 'itinerary' ? accentColor : 'transparent',
+                  },
+                ]}>
+                <Ionicons
+                  name="calendar-outline"
+                  size={15}
+                  color={activeSection === 'itinerary' ? '#FFFFFF' : theme.textSecondary}
+                />
+                <ThemedText
+                  numberOfLines={1}
+                  style={[
+                    styles.workspaceTabText,
+                    { color: activeSection === 'itinerary' ? '#FFFFFF' : theme.textSecondary },
+                  ]}>
+                  Itinerary ({stats.totalStops})
+                </ThemedText>
+              </Pressable>
+
+              <Pressable
+                accessibilityRole="tab"
+                accessibilityState={{ selected: activeSection === 'expenses' }}
+                onPress={() => setActiveSection('expenses')}
+                style={[
+                  styles.workspaceTabBtn,
+                  {
+                    backgroundColor:
+                      activeSection === 'expenses' ? accentColor : 'transparent',
+                  },
+                ]}>
+                <Ionicons
+                  name="wallet-outline"
+                  size={15}
+                  color={activeSection === 'expenses' ? '#FFFFFF' : theme.textSecondary}
+                />
+                <ThemedText
+                  numberOfLines={1}
+                  style={[
+                    styles.workspaceTabText,
+                    { color: activeSection === 'expenses' ? '#FFFFFF' : theme.textSecondary },
+                  ]}>
+                  Expenses
+                  {budgetOverview.totalSpentCents > 0
+                    ? ` · ${formatCents(budgetOverview.totalSpentCents, trip.currency, { compact: true })}`
+                    : ''}
+                </ThemedText>
+              </Pressable>
+            </View>
+
+            {/* Horizontal Day Selector Strip (Itinerary Mode Only) */}
+            {activeSection === 'itinerary' ? (
             <ScrollView
               horizontal
               showsHorizontalScrollIndicator={false}
@@ -602,6 +864,26 @@ export default function TripDashboardScreen() {
                 </ThemedText>
               </Pressable>
             </ScrollView>
+            ) : (
+              <TripExpensesPanel
+                trip={trip}
+                tripDaysCount={Math.max(tripDays.length, 1)}
+                accentColor={accentColor}
+                budgets={budgets}
+                participants={participants}
+                expenses={expenses}
+                settlements={settlements}
+                onAddExpense={openAddExpenseModal}
+                onEditExpense={openEditExpenseModal}
+                onOpenBudgetSetup={() => setBudgetModalVisible(true)}
+                onOpenSquadManager={() => {
+                  setSquadError(null);
+                  setSquadModalVisible(true);
+                }}
+                onSettleTransfer={handleOpenSettleModal}
+                onDeleteSettlement={handleDeleteSettlement}
+              />
+            )}
           </View>
         }
         ListFooterComponent={
@@ -683,23 +965,6 @@ export default function TripDashboardScreen() {
         }
       />
 
-      {/* Floating Add Stop Pill */}
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="Add new itinerary stop"
-        onPress={() => openAddStopModal(defaultDayForQuickAdd)}
-        style={({ pressed }) => [
-          styles.fab,
-          {
-            backgroundColor: accentColor,
-            bottom: Math.max(insets.bottom, Spacing.three) + Spacing.two,
-            opacity: pressed ? 0.9 : 1,
-          },
-        ]}>
-        <Ionicons name="add" size={20} color="#FFFFFF" />
-        <ThemedText style={styles.fabText}>Add stop</ThemedText>
-      </Pressable>
-
       {/* Add/Edit Stop Modal */}
       <ItineraryItemModal
         visible={itemModalVisible}
@@ -736,6 +1001,67 @@ export default function TripDashboardScreen() {
         items={items}
         onClose={() => setMapModalVisible(false)}
       />
+
+      {/* Sprint 6: Add / Edit Travel Expense Modal */}
+      <ExpenseFormModal
+        visible={expenseModalVisible}
+        tripCurrency={trip.currency}
+        tripDays={tripDays}
+        participants={participants}
+        accentColor={accentColor}
+        editingExpense={editingExpense}
+        defaultCategory={expenseDefaultCategory}
+        isSaving={createExpenseMutation.isPending || updateExpenseMutation.isPending}
+        isDeleting={deleteExpenseMutation.isPending}
+        onClose={() => {
+          setExpenseModalVisible(false);
+          setEditingExpense(null);
+        }}
+        onSave={handleSaveExpense}
+        onDelete={handleDeleteExpense}
+        onOpenSquadManager={() => {
+          setSquadError(null);
+          setSquadModalVisible(true);
+        }}
+      />
+
+      {/* Sprint 6: Trip Budget & Category Caps Modal */}
+      <BudgetSetupModal
+        visible={budgetModalVisible}
+        currency={trip.currency}
+        accentColor={accentColor}
+        existingBudgets={budgets}
+        isSaving={saveBudgetPlanMutation.isPending}
+        onClose={() => setBudgetModalVisible(false)}
+        onSave={handleSaveBudgetPlan}
+      />
+
+      {/* Sprint 6: Travel Squad Roster Modal */}
+      <SquadManagerModal
+        visible={squadModalVisible}
+        participants={participants}
+        accentColor={accentColor}
+        isSaving={addParticipantMutation.isPending || removeParticipantMutation.isPending}
+        errorMessage={squadError}
+        onClose={() => setSquadModalVisible(false)}
+        onAdd={handleAddParticipant}
+        onRemove={handleRemoveParticipant}
+      />
+
+      {/* Sprint 6: 1-Tap Settlement Modal */}
+      <SettleUpModal
+        visible={settleModalVisible}
+        currency={trip.currency}
+        accentColor={accentColor}
+        participants={participants}
+        initialTransfer={pendingTransfer}
+        isSaving={recordSettlementMutation.isPending}
+        onClose={() => {
+          setSettleModalVisible(false);
+          setPendingTransfer(null);
+        }}
+        onSave={handleSaveSettlement}
+      />
     </View>
   );
 }
@@ -767,7 +1093,7 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   listContent: {
-    paddingHorizontal: Spacing.four,
+    paddingHorizontal: Spacing.three,
     gap: Spacing.three,
     width: '100%',
     maxWidth: MaxContentWidth,
@@ -881,6 +1207,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 10,
     flex: 1,
+    minWidth: 0,
+  },
+  datesBannerTextCol: {
+    flex: 1,
+    minWidth: 0,
   },
   datesBannerTitle: {
     fontSize: 14,
@@ -901,10 +1232,12 @@ const styles = StyleSheet.create({
   statsLabel: {
     fontSize: 12,
     fontWeight: '600',
+    flexShrink: 1,
   },
   statsBudget: {
     fontSize: 12,
     fontWeight: '800',
+    flexShrink: 0,
   },
   progressTrack: {
     height: 7,
@@ -929,16 +1262,23 @@ const styles = StyleSheet.create({
   },
   quickActionRow: {
     flexDirection: 'row',
+    alignItems: 'center',
     gap: 8,
   },
   quickActionPill: {
     flex: 1,
+    minHeight: 40,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 5,
+    paddingHorizontal: 12,
     paddingVertical: 10,
     borderRadius: 999,
+  },
+  quickActionPrimaryPill: {
+    flex: 1.35,
+    paddingHorizontal: 14,
   },
   quickActionPrimaryText: {
     color: '#FFFFFF',
@@ -948,6 +1288,27 @@ const styles = StyleSheet.create({
   quickActionText: {
     fontSize: 13,
     fontWeight: '700',
+  },
+  workspaceTabs: {
+    flexDirection: 'row',
+    borderRadius: 18,
+    borderWidth: 1,
+    padding: 4,
+    gap: 4,
+  },
+  workspaceTabBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 10,
+    borderRadius: 14,
+  },
+  workspaceTabText: {
+    fontSize: 13,
+    fontWeight: '800',
   },
   dayFilterStrip: {
     gap: 8,
@@ -1038,32 +1399,5 @@ const styles = StyleSheet.create({
   assignBtnText: {
     fontSize: 12,
     fontWeight: '700',
-  },
-  fab: {
-    position: 'absolute',
-    right: Spacing.four,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 18,
-    paddingVertical: 13,
-    borderRadius: 999,
-    ...Platform.select({
-      ios: {
-        shadowColor: '#0A7CFF',
-        shadowOpacity: 0.28,
-        shadowRadius: 12,
-        shadowOffset: { width: 0, height: 6 },
-      },
-      android: {
-        elevation: 6,
-      },
-      default: {},
-    }),
-  },
-  fabText: {
-    color: '#FFFFFF',
-    fontSize: 15,
-    fontWeight: '800',
   },
 });
