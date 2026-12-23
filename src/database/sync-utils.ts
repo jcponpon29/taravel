@@ -1,6 +1,13 @@
 export type SyncStatus = 'synced' | 'pending' | 'conflict';
 
-export type SyncEntityType = 'trip' | 'itinerary_item' | 'visited_province';
+export type SyncEntityType =
+  | 'trip'
+  | 'itinerary_item'
+  | 'visited_province'
+  | 'trip_budget'
+  | 'trip_participant'
+  | 'trip_expense'
+  | 'expense_settlement';
 
 export type SyncOperationType = 'upsert' | 'delete' | 'shift_dates';
 

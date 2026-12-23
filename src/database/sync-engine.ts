@@ -7,7 +7,11 @@ import {
 } from '@/database/conflict-resolver';
 import {
   localTravelStore,
+  type LocalExpenseSettlementRecord,
   type LocalItineraryItemRecord,
+  type LocalTripBudgetRecord,
+  type LocalTripExpenseRecord,
+  type LocalTripParticipantRecord,
   type LocalTripRecord,
   type LocalVisitedProvinceRecord,
 } from '@/database/local-store';
@@ -32,7 +36,15 @@ import { queryClient } from '@/services/query-client';
 import { supabase } from '@/services/supabase';
 import { useAuthStore } from '@/stores/auth-store';
 import { useSyncStore } from '@/stores/sync-store';
-import type { ItineraryItem, Trip, VisitedProvince } from '@/types/database';
+import type {
+  ExpenseSettlement,
+  ItineraryItem,
+  Trip,
+  TripBudget,
+  TripExpense,
+  TripParticipant,
+  VisitedProvince,
+} from '@/types/database';
 
 const TRIP_COLUMNS =
   'id, owner_id, title, destination, destination_region, destination_country, start_date, end_date, cover_theme, cover_emoji, currency, travelers_count, notes, version, deleted_at, created_at, updated_at' as const;
@@ -44,6 +56,28 @@ const TRIP_MEMBER_COLUMNS = 'id, trip_id, user_id, role, joined_at' as const;
 
 const VISITED_PROVINCE_COLUMNS =
   'id, user_id, province_code, country_code, province_name, island_group, status, first_visited_at, last_visited_at, visit_count, rating, notes, version, deleted_at, created_at, updated_at' as const;
+
+const TRIP_BUDGET_COLUMNS =
+  'id, trip_id, category, limit_cents, currency, alert_threshold_pct, version, deleted_at, created_at, updated_at' as const;
+
+const TRIP_PARTICIPANT_COLUMNS =
+  'id, trip_id, user_id, display_name, avatar_emoji, avatar_color, is_trip_owner, version, deleted_at, created_at, updated_at' as const;
+
+const TRIP_EXPENSE_COLUMNS =
+  'id, trip_id, created_by, itinerary_item_id, title, category, amount_cents, currency, exchange_rate, converted_amount_cents, expense_date, paid_by_participant_id, split_type, splits_json, payment_method, notes, version, deleted_at, created_at, updated_at' as const;
+
+const EXPENSE_SETTLEMENT_COLUMNS =
+  'id, trip_id, created_by, from_participant_id, to_participant_id, amount_cents, currency, settlement_date, payment_method, notes, version, deleted_at, created_at, updated_at' as const;
+
+const OUTBOX_ENTITY_PRIORITY: Record<OutboxMutation['entity_type'], number> = {
+  trip: 0,
+  trip_participant: 1,
+  trip_budget: 2,
+  itinerary_item: 3,
+  trip_expense: 4,
+  expense_settlement: 5,
+  visited_province: 6,
+};
 
 function isMissingRelationError(error: unknown): boolean {
   if (!error || typeof error !== 'object') {
@@ -81,6 +115,22 @@ function itineraryPullCursorKey(userId: string): string {
 
 function visitedProvincesPullCursorKey(userId: string): string {
   return `last_visited_provinces_pull:${userId}`;
+}
+
+function budgetsPullCursorKey(userId: string): string {
+  return `last_trip_budgets_pull:${userId}`;
+}
+
+function participantsPullCursorKey(userId: string): string {
+  return `last_trip_participants_pull:${userId}`;
+}
+
+function expensesPullCursorKey(userId: string): string {
+  return `last_trip_expenses_pull:${userId}`;
+}
+
+function settlementsPullCursorKey(userId: string): string {
+  return `last_expense_settlements_pull:${userId}`;
 }
 
 export async function refreshLocalSyncCounters(userId: string): Promise<void> {
@@ -406,6 +456,286 @@ async function pushSingleMutation(userId: string, mutation: OutboxMutation): Pro
     return 'applied';
   }
 
+  if (mutation.entity_type === 'trip_budget') {
+    const budget = JSON.parse(mutation.payload_json) as TripBudget;
+    const budgetPayload: Record<string, unknown> = {
+      id: budget.id,
+      trip_id: budget.trip_id,
+      category: budget.category,
+      limit_cents: budget.limit_cents,
+      currency: budget.currency,
+      alert_threshold_pct: budget.alert_threshold_pct,
+      deleted_at: budget.deleted_at,
+    };
+
+    const rpcRes = await supabase.rpc('upsert_trip_budget_versioned', {
+      p_payload: budgetPayload,
+      p_expected_version: mutation.base_version,
+      p_idempotency_key: mutation.idempotency_key,
+    });
+
+    if (rpcRes.error) {
+      if (isMissingRelationError(rpcRes.error)) {
+        return 'applied';
+      }
+      if (!isRpcMissingError(rpcRes.error)) {
+        throw rpcRes.error;
+      }
+
+      const { data, error } = await supabase
+        .from('trip_budgets')
+        .upsert(
+          {
+            id: budget.id,
+            trip_id: budget.trip_id,
+            category: budget.category,
+            limit_cents: budget.limit_cents,
+            currency: budget.currency,
+            alert_threshold_pct: budget.alert_threshold_pct,
+            deleted_at: budget.deleted_at,
+          },
+          { onConflict: 'trip_id,category' }
+        )
+        .select(TRIP_BUDGET_COLUMNS)
+        .single();
+
+      if (error) {
+        if (isMissingRelationError(error)) {
+          return 'applied';
+        }
+        throw error;
+      }
+      if (data) {
+        await localTravelStore.upsertTripBudget({ ...data, sync_status: 'synced' });
+      }
+      return 'applied';
+    }
+
+    if (rpcRes.data?.budget) {
+      await localTravelStore.upsertTripBudget({ ...rpcRes.data.budget, sync_status: 'synced' });
+    }
+    return 'applied';
+  }
+
+  if (mutation.entity_type === 'trip_participant') {
+    const participant = JSON.parse(mutation.payload_json) as TripParticipant;
+    const participantPayload: Record<string, unknown> = {
+      id: participant.id,
+      trip_id: participant.trip_id,
+      user_id: participant.user_id,
+      display_name: participant.display_name,
+      avatar_emoji: participant.avatar_emoji,
+      avatar_color: participant.avatar_color,
+      is_trip_owner: participant.is_trip_owner,
+      deleted_at: participant.deleted_at,
+    };
+
+    const rpcRes = await supabase.rpc('upsert_trip_participant_versioned', {
+      p_payload: participantPayload,
+      p_expected_version: mutation.base_version,
+      p_idempotency_key: mutation.idempotency_key,
+    });
+
+    if (rpcRes.error) {
+      if (isMissingRelationError(rpcRes.error)) {
+        return 'applied';
+      }
+      if (!isRpcMissingError(rpcRes.error)) {
+        throw rpcRes.error;
+      }
+
+      const { data, error } = await supabase
+        .from('trip_participants')
+        .upsert(
+          {
+            id: participant.id,
+            trip_id: participant.trip_id,
+            user_id: participant.user_id,
+            display_name: participant.display_name,
+            avatar_emoji: participant.avatar_emoji,
+            avatar_color: participant.avatar_color,
+            is_trip_owner: participant.is_trip_owner,
+            deleted_at: participant.deleted_at,
+          },
+          { onConflict: 'id' }
+        )
+        .select(TRIP_PARTICIPANT_COLUMNS)
+        .single();
+
+      if (error) {
+        if (isMissingRelationError(error)) {
+          return 'applied';
+        }
+        throw error;
+      }
+      if (data) {
+        await localTravelStore.upsertTripParticipant({ ...data, sync_status: 'synced' });
+      }
+      return 'applied';
+    }
+
+    if (rpcRes.data?.participant) {
+      await localTravelStore.upsertTripParticipant({
+        ...rpcRes.data.participant,
+        sync_status: 'synced',
+      });
+    }
+    return 'applied';
+  }
+
+  if (mutation.entity_type === 'trip_expense') {
+    const expense = JSON.parse(mutation.payload_json) as TripExpense;
+    const expensePayload: Record<string, unknown> = {
+      id: expense.id,
+      trip_id: expense.trip_id,
+      created_by: expense.created_by,
+      itinerary_item_id: expense.itinerary_item_id,
+      title: expense.title,
+      category: expense.category,
+      amount_cents: expense.amount_cents,
+      currency: expense.currency,
+      exchange_rate: expense.exchange_rate,
+      converted_amount_cents: expense.converted_amount_cents,
+      expense_date: expense.expense_date,
+      paid_by_participant_id: expense.paid_by_participant_id,
+      split_type: expense.split_type,
+      splits_json: expense.splits_json,
+      payment_method: expense.payment_method,
+      notes: expense.notes,
+      deleted_at: expense.deleted_at,
+    };
+
+    const rpcRes = await supabase.rpc('upsert_trip_expense_versioned', {
+      p_payload: expensePayload,
+      p_expected_version: mutation.base_version,
+      p_idempotency_key: mutation.idempotency_key,
+    });
+
+    if (rpcRes.error) {
+      if (isMissingRelationError(rpcRes.error)) {
+        return 'applied';
+      }
+      if (!isRpcMissingError(rpcRes.error)) {
+        throw rpcRes.error;
+      }
+
+      const { data, error } = await supabase
+        .from('trip_expenses')
+        .upsert(
+          {
+            id: expense.id,
+            trip_id: expense.trip_id,
+            created_by: expense.created_by,
+            itinerary_item_id: expense.itinerary_item_id,
+            title: expense.title,
+            category: expense.category,
+            amount_cents: expense.amount_cents,
+            currency: expense.currency,
+            exchange_rate: expense.exchange_rate,
+            converted_amount_cents: expense.converted_amount_cents,
+            expense_date: expense.expense_date,
+            paid_by_participant_id: expense.paid_by_participant_id,
+            split_type: expense.split_type,
+            splits_json: expense.splits_json,
+            payment_method: expense.payment_method,
+            notes: expense.notes,
+            deleted_at: expense.deleted_at,
+          },
+          { onConflict: 'id' }
+        )
+        .select(TRIP_EXPENSE_COLUMNS)
+        .single();
+
+      if (error) {
+        if (isMissingRelationError(error)) {
+          return 'applied';
+        }
+        throw error;
+      }
+      if (data) {
+        await localTravelStore.upsertTripExpense({ ...data, sync_status: 'synced' });
+      }
+      return 'applied';
+    }
+
+    if (rpcRes.data?.expense) {
+      await localTravelStore.upsertTripExpense({ ...rpcRes.data.expense, sync_status: 'synced' });
+    }
+    return 'applied';
+  }
+
+  if (mutation.entity_type === 'expense_settlement') {
+    const settlement = JSON.parse(mutation.payload_json) as ExpenseSettlement;
+    const settlementPayload: Record<string, unknown> = {
+      id: settlement.id,
+      trip_id: settlement.trip_id,
+      created_by: settlement.created_by,
+      from_participant_id: settlement.from_participant_id,
+      to_participant_id: settlement.to_participant_id,
+      amount_cents: settlement.amount_cents,
+      currency: settlement.currency,
+      settlement_date: settlement.settlement_date,
+      payment_method: settlement.payment_method,
+      notes: settlement.notes,
+      deleted_at: settlement.deleted_at,
+    };
+
+    const rpcRes = await supabase.rpc('upsert_expense_settlement_versioned', {
+      p_payload: settlementPayload,
+      p_expected_version: mutation.base_version,
+      p_idempotency_key: mutation.idempotency_key,
+    });
+
+    if (rpcRes.error) {
+      if (isMissingRelationError(rpcRes.error)) {
+        return 'applied';
+      }
+      if (!isRpcMissingError(rpcRes.error)) {
+        throw rpcRes.error;
+      }
+
+      const { data, error } = await supabase
+        .from('expense_settlements')
+        .upsert(
+          {
+            id: settlement.id,
+            trip_id: settlement.trip_id,
+            created_by: settlement.created_by,
+            from_participant_id: settlement.from_participant_id,
+            to_participant_id: settlement.to_participant_id,
+            amount_cents: settlement.amount_cents,
+            currency: settlement.currency,
+            settlement_date: settlement.settlement_date,
+            payment_method: settlement.payment_method,
+            notes: settlement.notes,
+            deleted_at: settlement.deleted_at,
+          },
+          { onConflict: 'id' }
+        )
+        .select(EXPENSE_SETTLEMENT_COLUMNS)
+        .single();
+
+      if (error) {
+        if (isMissingRelationError(error)) {
+          return 'applied';
+        }
+        throw error;
+      }
+      if (data) {
+        await localTravelStore.upsertExpenseSettlement({ ...data, sync_status: 'synced' });
+      }
+      return 'applied';
+    }
+
+    if (rpcRes.data?.settlement) {
+      await localTravelStore.upsertExpenseSettlement({
+        ...rpcRes.data.settlement,
+        sync_status: 'synced',
+      });
+    }
+    return 'applied';
+  }
+
   // Itinerary item mutation (upsert or soft-delete tombstone)
   const item = JSON.parse(mutation.payload_json) as ItineraryItem;
   const itemPayload: Record<string, unknown> = {
@@ -504,10 +834,12 @@ async function pushPendingOutbox(
     SYNC_PUSH_BATCH_SIZE
   );
 
-  // Push trips before itinerary items so foreign keys always exist on the server
+  // Push entities in FK dependency order (`trip` -> `trip_participant` -> `trip_budget` -> `itinerary_item` -> `trip_expense` -> `expense_settlement`)
   const ordered = [...dueMutations].sort((a, b) => {
-    if (a.entity_type !== b.entity_type) {
-      return a.entity_type === 'trip' ? -1 : 1;
+    const rankA = OUTBOX_ENTITY_PRIORITY[a.entity_type] ?? 10;
+    const rankB = OUTBOX_ENTITY_PRIORITY[b.entity_type] ?? 10;
+    if (rankA !== rankB) {
+      return rankA - rankB;
     }
     return a.created_at.localeCompare(b.created_at);
   });
@@ -753,6 +1085,202 @@ async function pullRemoteDeltas(userId: string): Promise<boolean> {
     );
   }
 
+  // 4. Pull trip budgets delta
+  const storedBudgetCursor = await localTravelStore.getMetadata(budgetsPullCursorKey(userId));
+  let budgetCursor = computeDeltaCursor(storedBudgetCursor);
+  let latestBudgetUpdatedAt = storedBudgetCursor;
+
+  for (let page = 0; page < maxPages; page += 1) {
+    let query = supabase
+      .from('trip_budgets')
+      .select(TRIP_BUDGET_COLUMNS)
+      .order('updated_at', { ascending: true })
+      .limit(SYNC_PULL_PAGE_SIZE);
+    if (budgetCursor) {
+      query = query.gte('updated_at', budgetCursor);
+    }
+    const { data, error } = await query;
+    if (error) {
+      if (isMissingRelationError(error)) break;
+      throw error;
+    }
+    const rows = data ?? [];
+    if (rows.length === 0) break;
+
+    const toPersist: LocalTripBudgetRecord[] = [];
+    for (const remoteBudget of rows) {
+      const localBudget = await localTravelStore.getTripBudgetByCategory(
+        remoteBudget.trip_id,
+        remoteBudget.category
+      );
+      if (
+        !localBudget ||
+        localBudget.sync_status === 'synced' ||
+        remoteBudget.version > localBudget.version
+      ) {
+        toPersist.push({ ...remoteBudget, sync_status: 'synced' });
+        receivedChanges = true;
+      }
+      if (!latestBudgetUpdatedAt || remoteBudget.updated_at > latestBudgetUpdatedAt) {
+        latestBudgetUpdatedAt = remoteBudget.updated_at;
+      }
+    }
+    await localTravelStore.upsertTripBudgetsBatch(toPersist);
+    if (rows.length < SYNC_PULL_PAGE_SIZE) break;
+    budgetCursor = rows[rows.length - 1].updated_at;
+  }
+  if (latestBudgetUpdatedAt) {
+    await localTravelStore.setMetadata(budgetsPullCursorKey(userId), latestBudgetUpdatedAt);
+  }
+
+  // 5. Pull trip participants delta
+  const storedParticipantCursor = await localTravelStore.getMetadata(
+    participantsPullCursorKey(userId)
+  );
+  let participantCursor = computeDeltaCursor(storedParticipantCursor);
+  let latestParticipantUpdatedAt = storedParticipantCursor;
+
+  for (let page = 0; page < maxPages; page += 1) {
+    let query = supabase
+      .from('trip_participants')
+      .select(TRIP_PARTICIPANT_COLUMNS)
+      .order('updated_at', { ascending: true })
+      .limit(SYNC_PULL_PAGE_SIZE);
+    if (participantCursor) {
+      query = query.gte('updated_at', participantCursor);
+    }
+    const { data, error } = await query;
+    if (error) {
+      if (isMissingRelationError(error)) break;
+      throw error;
+    }
+    const rows = data ?? [];
+    if (rows.length === 0) break;
+
+    const toPersist: LocalTripParticipantRecord[] = [];
+    for (const remoteParticipant of rows) {
+      const localParticipant = await localTravelStore.getTripParticipant(remoteParticipant.id);
+      if (
+        !localParticipant ||
+        localParticipant.sync_status === 'synced' ||
+        remoteParticipant.version > localParticipant.version
+      ) {
+        toPersist.push({ ...remoteParticipant, sync_status: 'synced' });
+        receivedChanges = true;
+      }
+      if (
+        !latestParticipantUpdatedAt ||
+        remoteParticipant.updated_at > latestParticipantUpdatedAt
+      ) {
+        latestParticipantUpdatedAt = remoteParticipant.updated_at;
+      }
+    }
+    await localTravelStore.upsertTripParticipantsBatch(toPersist);
+    if (rows.length < SYNC_PULL_PAGE_SIZE) break;
+    participantCursor = rows[rows.length - 1].updated_at;
+  }
+  if (latestParticipantUpdatedAt) {
+    await localTravelStore.setMetadata(
+      participantsPullCursorKey(userId),
+      latestParticipantUpdatedAt
+    );
+  }
+
+  // 6. Pull trip expenses delta
+  const storedExpenseCursor = await localTravelStore.getMetadata(expensesPullCursorKey(userId));
+  let expenseCursor = computeDeltaCursor(storedExpenseCursor);
+  let latestExpenseUpdatedAt = storedExpenseCursor;
+
+  for (let page = 0; page < maxPages; page += 1) {
+    let query = supabase
+      .from('trip_expenses')
+      .select(TRIP_EXPENSE_COLUMNS)
+      .order('updated_at', { ascending: true })
+      .limit(SYNC_PULL_PAGE_SIZE);
+    if (expenseCursor) {
+      query = query.gte('updated_at', expenseCursor);
+    }
+    const { data, error } = await query;
+    if (error) {
+      if (isMissingRelationError(error)) break;
+      throw error;
+    }
+    const rows = data ?? [];
+    if (rows.length === 0) break;
+
+    const toPersist: LocalTripExpenseRecord[] = [];
+    for (const remoteExpense of rows) {
+      const localExpense = await localTravelStore.getTripExpense(remoteExpense.id);
+      if (
+        !localExpense ||
+        localExpense.sync_status === 'synced' ||
+        remoteExpense.version > localExpense.version
+      ) {
+        toPersist.push({ ...remoteExpense, sync_status: 'synced' });
+        receivedChanges = true;
+      }
+      if (!latestExpenseUpdatedAt || remoteExpense.updated_at > latestExpenseUpdatedAt) {
+        latestExpenseUpdatedAt = remoteExpense.updated_at;
+      }
+    }
+    await localTravelStore.upsertTripExpensesBatch(toPersist);
+    if (rows.length < SYNC_PULL_PAGE_SIZE) break;
+    expenseCursor = rows[rows.length - 1].updated_at;
+  }
+  if (latestExpenseUpdatedAt) {
+    await localTravelStore.setMetadata(expensesPullCursorKey(userId), latestExpenseUpdatedAt);
+  }
+
+  // 7. Pull expense settlements delta
+  const storedSettlementCursor = await localTravelStore.getMetadata(
+    settlementsPullCursorKey(userId)
+  );
+  let settlementCursor = computeDeltaCursor(storedSettlementCursor);
+  let latestSettlementUpdatedAt = storedSettlementCursor;
+
+  for (let page = 0; page < maxPages; page += 1) {
+    let query = supabase
+      .from('expense_settlements')
+      .select(EXPENSE_SETTLEMENT_COLUMNS)
+      .order('updated_at', { ascending: true })
+      .limit(SYNC_PULL_PAGE_SIZE);
+    if (settlementCursor) {
+      query = query.gte('updated_at', settlementCursor);
+    }
+    const { data, error } = await query;
+    if (error) {
+      if (isMissingRelationError(error)) break;
+      throw error;
+    }
+    const rows = data ?? [];
+    if (rows.length === 0) break;
+
+    const toPersist: LocalExpenseSettlementRecord[] = [];
+    for (const remoteSettlement of rows) {
+      const localSettlement = await localTravelStore.getExpenseSettlement(remoteSettlement.id);
+      if (
+        !localSettlement ||
+        localSettlement.sync_status === 'synced' ||
+        remoteSettlement.version > localSettlement.version
+      ) {
+        toPersist.push({ ...remoteSettlement, sync_status: 'synced' });
+        receivedChanges = true;
+      }
+      if (
+        !latestSettlementUpdatedAt ||
+        remoteSettlement.updated_at > latestSettlementUpdatedAt
+      ) {
+        latestSettlementUpdatedAt = remoteSettlement.updated_at;
+      }
+    }
+    await localTravelStore.upsertExpenseSettlementsBatch(toPersist);
+    if (rows.length < SYNC_PULL_PAGE_SIZE) break;
+    settlementCursor = rows[rows.length - 1].updated_at;
+  }
+  if (latestSettlementUpdatedAt) {
+    await localTravelStore.setMetadata(settlementsPullCursorKey(userId), latestSettlementUpdatedAt);
+  }
+
   return receivedChanges;
 }
 
@@ -832,6 +1360,7 @@ export async function syncTravelDataNow(userId?: string): Promise<void> {
       if (shouldInvalidate) {
         void queryClient.invalidateQueries({ queryKey: ['trips', resolvedUserId] });
         void queryClient.invalidateQueries({ queryKey: ['itinerary'] });
+        void queryClient.invalidateQueries({ queryKey: ['expenses'] });
         void queryClient.invalidateQueries({ queryKey: ['visited-provinces', resolvedUserId] });
         void queryClient.invalidateQueries({ queryKey: ['sync'] });
       }

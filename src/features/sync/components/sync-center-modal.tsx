@@ -43,7 +43,22 @@ function formatRelativeSyncTime(iso: string | null): string {
 }
 
 function summarizeMutationLabel(entityType: string, operation: string): string {
-  const target = entityType === 'trip' ? 'Trip' : 'Itinerary stop';
+  const target =
+    entityType === 'trip'
+      ? 'Trip'
+      : entityType === 'itinerary_item'
+        ? 'Itinerary stop'
+        : entityType === 'visited_province'
+          ? 'Visited province'
+          : entityType === 'trip_budget'
+            ? 'Trip budget'
+            : entityType === 'trip_participant'
+              ? 'Traveler'
+              : entityType === 'trip_expense'
+                ? 'Expense'
+                : entityType === 'expense_settlement'
+                  ? 'Settlement'
+                  : 'Travel record';
   if (operation === 'delete') return `${target} removed`;
   if (operation === 'shift_dates') return 'Travel dates shifted';
   return `${target} saved offline`;

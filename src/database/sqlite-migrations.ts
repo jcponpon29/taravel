@@ -1,4 +1,4 @@
-export const CURRENT_SQLITE_SCHEMA_VERSION = 3;
+export const CURRENT_SQLITE_SCHEMA_VERSION = 4;
 
 export interface SqliteMigratorDb {
   execAsync(source: string): Promise<void>;
@@ -257,6 +257,100 @@ export async function runSqliteMigrations(db: SqliteMigratorDb): Promise<number>
       PRAGMA user_version = 3;
     `);
     currentVersion = 3;
+  }
+
+  if (currentVersion < 4) {
+    // Sprint 6: Offline-first Expense Management (budgets, travel squad participants, expenses, settlements)
+    await db.execAsync(`
+      CREATE TABLE IF NOT EXISTS local_trip_budgets (
+        id TEXT PRIMARY KEY NOT NULL,
+        trip_id TEXT NOT NULL,
+        category TEXT NOT NULL,
+        limit_cents INTEGER NOT NULL DEFAULT 0,
+        currency TEXT NOT NULL DEFAULT 'PHP',
+        alert_threshold_pct INTEGER NOT NULL DEFAULT 80,
+        version INTEGER NOT NULL DEFAULT 1,
+        deleted_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        sync_status TEXT NOT NULL DEFAULT 'synced'
+      );
+
+      CREATE UNIQUE INDEX IF NOT EXISTS local_trip_budgets_trip_category_idx
+        ON local_trip_budgets (trip_id, category);
+
+      CREATE TABLE IF NOT EXISTS local_trip_participants (
+        id TEXT PRIMARY KEY NOT NULL,
+        trip_id TEXT NOT NULL,
+        user_id TEXT,
+        display_name TEXT NOT NULL,
+        avatar_emoji TEXT NOT NULL DEFAULT '🧳',
+        avatar_color TEXT NOT NULL DEFAULT '#0A7CFF',
+        is_trip_owner INTEGER NOT NULL DEFAULT 0,
+        version INTEGER NOT NULL DEFAULT 1,
+        deleted_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        sync_status TEXT NOT NULL DEFAULT 'synced'
+      );
+
+      CREATE INDEX IF NOT EXISTS local_trip_participants_trip_idx
+        ON local_trip_participants (trip_id, is_trip_owner DESC, created_at ASC);
+
+      CREATE TABLE IF NOT EXISTS local_trip_expenses (
+        id TEXT PRIMARY KEY NOT NULL,
+        trip_id TEXT NOT NULL,
+        created_by TEXT NOT NULL,
+        itinerary_item_id TEXT,
+        title TEXT NOT NULL,
+        category TEXT NOT NULL DEFAULT 'food',
+        amount_cents INTEGER NOT NULL,
+        currency TEXT NOT NULL DEFAULT 'PHP',
+        exchange_rate REAL NOT NULL DEFAULT 1.0,
+        converted_amount_cents INTEGER NOT NULL,
+        expense_date TEXT NOT NULL,
+        paid_by_participant_id TEXT NOT NULL,
+        split_type TEXT NOT NULL DEFAULT 'equal',
+        splits_json TEXT NOT NULL DEFAULT '[]',
+        payment_method TEXT NOT NULL DEFAULT 'cash',
+        notes TEXT,
+        version INTEGER NOT NULL DEFAULT 1,
+        deleted_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        sync_status TEXT NOT NULL DEFAULT 'synced'
+      );
+
+      CREATE INDEX IF NOT EXISTS local_trip_expenses_trip_date_idx
+        ON local_trip_expenses (trip_id, expense_date DESC, created_at DESC);
+
+      CREATE INDEX IF NOT EXISTS local_trip_expenses_trip_category_idx
+        ON local_trip_expenses (trip_id, category);
+
+      CREATE TABLE IF NOT EXISTS local_expense_settlements (
+        id TEXT PRIMARY KEY NOT NULL,
+        trip_id TEXT NOT NULL,
+        created_by TEXT NOT NULL,
+        from_participant_id TEXT NOT NULL,
+        to_participant_id TEXT NOT NULL,
+        amount_cents INTEGER NOT NULL,
+        currency TEXT NOT NULL DEFAULT 'PHP',
+        settlement_date TEXT NOT NULL,
+        payment_method TEXT NOT NULL DEFAULT 'cash',
+        notes TEXT,
+        version INTEGER NOT NULL DEFAULT 1,
+        deleted_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        sync_status TEXT NOT NULL DEFAULT 'synced'
+      );
+
+      CREATE INDEX IF NOT EXISTS local_expense_settlements_trip_date_idx
+        ON local_expense_settlements (trip_id, settlement_date DESC, created_at DESC);
+
+      PRAGMA user_version = 4;
+    `);
+    currentVersion = 4;
   }
 
   return currentVersion;
