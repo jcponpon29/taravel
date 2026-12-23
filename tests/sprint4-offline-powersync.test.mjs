@@ -263,8 +263,10 @@ describe('Sprint 4: SQLite Versioned Migrations & Sync Utilities', () => {
     const fakeDb = {
       async execAsync(sql) {
         executedSql.push(sql);
-        if (sql.includes('PRAGMA user_version = 1')) userVersion = 1;
-        if (sql.includes('PRAGMA user_version = 2')) userVersion = 2;
+        const versionMatch = /PRAGMA user_version = (\d+)/.exec(sql);
+        if (versionMatch) {
+          userVersion = Number(versionMatch[1]);
+        }
       },
       async getFirstAsync(sql) {
         if (sql.includes('PRAGMA user_version')) {

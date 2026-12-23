@@ -17,6 +17,7 @@ const TABLE_UPLOAD_PRIORITY: Record<string, number> = {
   trips: 0,
   trip_members: 1,
   itinerary_items: 2,
+  visited_provinces: 3,
 };
 
 export interface PowerSyncConflictCallbackPayload {
@@ -215,6 +216,39 @@ export class TaravelPowerSyncConnector implements PowerSyncBackendConnector {
           localRecord: normalizedRecord,
           baseRecord: previous,
         });
+      }
+      return;
+    }
+
+    if (op.table === 'visited_provinces') {
+      if (op.op === UpdateType.DELETE) {
+        const { error } = await supabase
+          .from('visited_provinces')
+          .update({ deleted_at: new Date().toISOString() })
+          .eq('id', op.id);
+        if (error) {
+          throw error;
+        }
+        return;
+      }
+
+      const { error } = await supabase.rpc('upsert_visited_province_versioned', {
+        p_payload: record,
+        p_expected_version: expectedVersion,
+        p_idempotency_key: idempotencyKey,
+      });
+
+      if (error) {
+        if (isRpcMissingError(error)) {
+          const fallback = await supabase
+            .from('visited_provinces')
+            .upsert(record as never, { onConflict: 'user_id,province_code' });
+          if (fallback.error) {
+            throw fallback.error;
+          }
+          return;
+        }
+        throw error;
       }
       return;
     }

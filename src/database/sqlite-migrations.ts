@@ -1,4 +1,4 @@
-export const CURRENT_SQLITE_SCHEMA_VERSION = 2;
+export const CURRENT_SQLITE_SCHEMA_VERSION = 3;
 
 export interface SqliteMigratorDb {
   execAsync(source: string): Promise<void>;
@@ -164,6 +164,99 @@ export async function runSqliteMigrations(db: SqliteMigratorDb): Promise<number>
       PRAGMA user_version = 2;
     `);
     currentVersion = 2;
+  }
+
+  if (currentVersion < 3) {
+    // Sprint 5: Optional coordinates/place metadata + visited provinces + local places cache + offline map packs
+    if (!(await hasColumn(db, 'local_trips', 'latitude'))) {
+      await db.execAsync('ALTER TABLE local_trips ADD COLUMN latitude REAL;');
+    }
+    if (!(await hasColumn(db, 'local_trips', 'longitude'))) {
+      await db.execAsync('ALTER TABLE local_trips ADD COLUMN longitude REAL;');
+    }
+    if (!(await hasColumn(db, 'local_trips', 'google_place_id'))) {
+      await db.execAsync('ALTER TABLE local_trips ADD COLUMN google_place_id TEXT;');
+    }
+    if (!(await hasColumn(db, 'local_trips', 'province_code'))) {
+      await db.execAsync('ALTER TABLE local_trips ADD COLUMN province_code TEXT;');
+    }
+    if (!(await hasColumn(db, 'local_itinerary_items', 'latitude'))) {
+      await db.execAsync('ALTER TABLE local_itinerary_items ADD COLUMN latitude REAL;');
+    }
+    if (!(await hasColumn(db, 'local_itinerary_items', 'longitude'))) {
+      await db.execAsync('ALTER TABLE local_itinerary_items ADD COLUMN longitude REAL;');
+    }
+    if (!(await hasColumn(db, 'local_itinerary_items', 'google_place_id'))) {
+      await db.execAsync('ALTER TABLE local_itinerary_items ADD COLUMN google_place_id TEXT;');
+    }
+
+    await db.execAsync(`
+      CREATE TABLE IF NOT EXISTS local_visited_provinces (
+        id TEXT PRIMARY KEY NOT NULL,
+        user_id TEXT NOT NULL,
+        province_code TEXT NOT NULL,
+        country_code TEXT NOT NULL DEFAULT 'PH',
+        province_name TEXT NOT NULL,
+        island_group TEXT NOT NULL DEFAULT 'luzon',
+        status TEXT NOT NULL DEFAULT 'visited',
+        first_visited_at TEXT,
+        last_visited_at TEXT,
+        visit_count INTEGER NOT NULL DEFAULT 1,
+        rating INTEGER,
+        notes TEXT,
+        version INTEGER NOT NULL DEFAULT 1,
+        deleted_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        sync_status TEXT NOT NULL DEFAULT 'synced'
+      );
+
+      CREATE UNIQUE INDEX IF NOT EXISTS local_visited_provinces_user_code_idx
+        ON local_visited_provinces (user_id, province_code);
+
+      CREATE INDEX IF NOT EXISTS local_visited_provinces_user_status_idx
+        ON local_visited_provinces (user_id, status, updated_at DESC);
+
+      CREATE TABLE IF NOT EXISTS local_places_cache (
+        cache_key TEXT PRIMARY KEY NOT NULL,
+        payload_json TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS local_places_cache_expires_idx
+        ON local_places_cache (expires_at ASC);
+
+      CREATE TABLE IF NOT EXISTS local_offline_map_packs (
+        id TEXT PRIMARY KEY NOT NULL,
+        user_id TEXT NOT NULL,
+        region_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        subtitle TEXT NOT NULL,
+        style_url TEXT NOT NULL,
+        ne_lat REAL NOT NULL,
+        ne_lng REAL NOT NULL,
+        sw_lat REAL NOT NULL,
+        sw_lng REAL NOT NULL,
+        min_zoom INTEGER NOT NULL DEFAULT 8,
+        max_zoom INTEGER NOT NULL DEFAULT 14,
+        status TEXT NOT NULL DEFAULT 'ready',
+        progress REAL NOT NULL DEFAULT 0,
+        size_bytes INTEGER NOT NULL DEFAULT 0,
+        tile_count INTEGER NOT NULL DEFAULT 0,
+        engine TEXT NOT NULL DEFAULT 'offline-guide',
+        trip_id TEXT,
+        last_error TEXT,
+        downloaded_at TEXT,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS local_offline_map_packs_user_idx
+        ON local_offline_map_packs (user_id, updated_at DESC);
+
+      PRAGMA user_version = 3;
+    `);
+    currentVersion = 3;
   }
 
   return currentVersion;

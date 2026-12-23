@@ -11,6 +11,7 @@ import {
   listTripsWithProgressLocal,
   updateTripDatesOfflineFirst,
   updateTripOfflineFirst,
+  type TripGeoInput,
   type TripWithProgress,
 } from '@/features/trips/trip-service';
 import { useAuthStore } from '@/stores/auth-store';
@@ -57,17 +58,27 @@ export function useTripQuery(tripId: string | undefined) {
   });
 }
 
+export type CreateTripMutationInput =
+  | TripFormValues
+  | {
+      values: TripFormValues;
+      geo?: TripGeoInput;
+    };
+
 export function useCreateTripMutation() {
   const queryClient = useQueryClient();
   const userId = useAuthStore((state) => state.user?.id);
 
   return useMutation({
     networkMode: 'always',
-    mutationFn: async (values: TripFormValues) => {
+    mutationFn: async (input: CreateTripMutationInput) => {
       if (!userId) {
         throw new Error('You must be signed in to create a trip.');
       }
-      return createTripOfflineFirst(userId, values);
+      if ('values' in input) {
+        return createTripOfflineFirst(userId, input.values, input.geo);
+      }
+      return createTripOfflineFirst(userId, input);
     },
     onSuccess: (created) => {
       if (!userId) {

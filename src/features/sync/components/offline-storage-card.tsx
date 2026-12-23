@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, View } from 'react-native';
 
 import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';
+import { formatBytes } from '@/features/maps/geo-utils';
 import { useStorageDiagnosticsQuery } from '@/features/sync/hooks/use-sync-data';
 import { useTheme } from '@/hooks/use-theme';
 import { useAuthStore } from '@/stores/auth-store';
@@ -72,6 +73,22 @@ export function OfflineStorageCard() {
             {diagnostics?.cachedStopsCount ?? 0} stops
           </ThemedText>
         </View>
+        {(diagnostics?.visitedProvincesCount ?? 0) > 0 && (
+          <View style={[styles.pill, { backgroundColor: theme.pillMuted }]}>
+            <ThemedText style={[styles.pillText, { color: theme.text }]}>
+              {diagnostics?.visitedProvincesCount} PH provinces
+            </ThemedText>
+          </View>
+        )}
+        {(diagnostics?.offlineMapPacksCount ?? 0) > 0 && (
+          <View style={[styles.pill, { backgroundColor: theme.pillMuted }]}>
+            <ThemedText style={[styles.pillText, { color: theme.text }]}>
+              {diagnostics?.offlineMapPacksCount} offline map
+              {diagnostics?.offlineMapPacksCount === 1 ? '' : 's'} (
+              {formatBytes(diagnostics?.offlineMapBytes ?? 0)})
+            </ThemedText>
+          </View>
+        )}
         {pendingCount > 0 && (
           <View style={[styles.pill, { backgroundColor: theme.warningBackground }]}>
             <ThemedText style={[styles.pillText, { color: theme.warning }]}>

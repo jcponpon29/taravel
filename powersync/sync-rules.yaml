@@ -83,3 +83,27 @@ streams:
         FROM itinerary_items
         WHERE trip_id IN owned_trip_ids
            OR trip_id IN member_trip_ids
+
+  # Stream 3: Visited provinces & travel passport progress strictly scoped per user
+  user_visited_provinces:
+    auto_subscribe: true
+    query: |
+      SELECT
+        id,
+        user_id,
+        province_code,
+        country_code,
+        province_name,
+        island_group,
+        status,
+        first_visited_at,
+        last_visited_at,
+        visit_count,
+        rating,
+        notes,
+        version,
+        deleted_at,
+        created_at,
+        updated_at
+      FROM visited_provinces
+      WHERE user_id = auth.user_id()

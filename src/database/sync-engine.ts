@@ -9,6 +9,7 @@ import {
   localTravelStore,
   type LocalItineraryItemRecord,
   type LocalTripRecord,
+  type LocalVisitedProvinceRecord,
 } from '@/database/local-store';
 import {
   getPowerSyncRuntimeInfo,
@@ -31,7 +32,7 @@ import { queryClient } from '@/services/query-client';
 import { supabase } from '@/services/supabase';
 import { useAuthStore } from '@/stores/auth-store';
 import { useSyncStore } from '@/stores/sync-store';
-import type { ItineraryItem, Trip } from '@/types/database';
+import type { ItineraryItem, Trip, VisitedProvince } from '@/types/database';
 
 const TRIP_COLUMNS =
   'id, owner_id, title, destination, destination_region, destination_country, start_date, end_date, cover_theme, cover_emoji, currency, travelers_count, notes, version, deleted_at, created_at, updated_at' as const;
@@ -40,6 +41,21 @@ const ITINERARY_COLUMNS =
   'id, trip_id, created_by, day_date, start_time, title, category, location_name, notes, estimated_cost, booking_ref, is_completed, sort_order, version, deleted_at, created_at, updated_at' as const;
 
 const TRIP_MEMBER_COLUMNS = 'id, trip_id, user_id, role, joined_at' as const;
+
+const VISITED_PROVINCE_COLUMNS =
+  'id, user_id, province_code, country_code, province_name, island_group, status, first_visited_at, last_visited_at, visit_count, rating, notes, version, deleted_at, created_at, updated_at' as const;
+
+function isMissingRelationError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') {
+    return false;
+  }
+  const err = error as { code?: string; message?: string };
+  if (err.code === '42P01' || err.code === 'PGRST205') {
+    return true;
+  }
+  const msg = (err.message ?? '').toLowerCase();
+  return msg.includes('could not find the table') || msg.includes('does not exist');
+}
 
 interface ShiftDatesPayload {
   tripId: string;
@@ -61,6 +77,10 @@ function tripsPullCursorKey(userId: string): string {
 
 function itineraryPullCursorKey(userId: string): string {
   return `last_itinerary_pull:${userId}`;
+}
+
+function visitedProvincesPullCursorKey(userId: string): string {
+  return `last_visited_provinces_pull:${userId}`;
 }
 
 export async function refreshLocalSyncCounters(userId: string): Promise<void> {
@@ -301,6 +321,86 @@ async function pushSingleMutation(userId: string, mutation: OutboxMutation): Pro
         ...result.trip,
         sync_status: 'synced',
         base_snapshot_json: extractTripSnapshotJson(result.trip),
+      });
+    }
+    return 'applied';
+  }
+
+  if (mutation.entity_type === 'visited_province') {
+    const province = JSON.parse(mutation.payload_json) as VisitedProvince;
+    const provincePayload: Record<string, unknown> = {
+      id: province.id,
+      user_id: province.user_id,
+      province_code: province.province_code,
+      country_code: province.country_code,
+      province_name: province.province_name,
+      island_group: province.island_group,
+      status: province.status,
+      first_visited_at: province.first_visited_at,
+      last_visited_at: province.last_visited_at,
+      visit_count: province.visit_count,
+      rating: province.rating,
+      notes: province.notes,
+      deleted_at: province.deleted_at,
+    };
+
+    const rpcRes = await supabase.rpc('upsert_visited_province_versioned', {
+      p_payload: provincePayload,
+      p_expected_version: mutation.base_version,
+      p_idempotency_key: mutation.idempotency_key,
+    });
+
+    if (rpcRes.error) {
+      if (isMissingRelationError(rpcRes.error)) {
+        return 'applied';
+      }
+      if (!isRpcMissingError(rpcRes.error)) {
+        throw rpcRes.error;
+      }
+
+      const { data, error } = await supabase
+        .from('visited_provinces')
+        .upsert(
+          {
+            id: province.id,
+            user_id: province.user_id,
+            province_code: province.province_code,
+            country_code: province.country_code,
+            province_name: province.province_name,
+            island_group: province.island_group,
+            status: province.status,
+            first_visited_at: province.first_visited_at,
+            last_visited_at: province.last_visited_at,
+            visit_count: province.visit_count,
+            rating: province.rating,
+            notes: province.notes,
+            deleted_at: province.deleted_at,
+          },
+          { onConflict: 'user_id,province_code' }
+        )
+        .select(VISITED_PROVINCE_COLUMNS)
+        .single();
+
+      if (error) {
+        if (isMissingRelationError(error)) {
+          return 'applied';
+        }
+        throw error;
+      }
+
+      if (data) {
+        await localTravelStore.upsertVisitedProvince({
+          ...data,
+          sync_status: 'synced',
+        });
+      }
+      return 'applied';
+    }
+
+    if (rpcRes.data?.province) {
+      await localTravelStore.upsertVisitedProvince({
+        ...rpcRes.data.province,
+        sync_status: 'synced',
       });
     }
     return 'applied';
@@ -583,6 +683,76 @@ async function pullRemoteDeltas(userId: string): Promise<boolean> {
     await localTravelStore.setMetadata(itineraryPullCursorKey(userId), latestItemUpdatedAt);
   }
 
+  // 3. Pull visited provinces deltas (gracefully skipped if remote table not migrated yet)
+  const storedProvinceCursor = await localTravelStore.getMetadata(
+    visitedProvincesPullCursorKey(userId)
+  );
+  let provinceCursor = computeDeltaCursor(storedProvinceCursor);
+  let latestProvinceUpdatedAt = storedProvinceCursor;
+
+  for (let page = 0; page < maxPages; page += 1) {
+    let query = supabase
+      .from('visited_provinces')
+      .select(VISITED_PROVINCE_COLUMNS)
+      .eq('user_id', userId)
+      .order('updated_at', { ascending: true })
+      .limit(SYNC_PULL_PAGE_SIZE);
+
+    if (provinceCursor) {
+      query = query.gte('updated_at', provinceCursor);
+    }
+
+    const { data, error } = await query;
+    if (error) {
+      if (isMissingRelationError(error)) {
+        break;
+      }
+      throw error;
+    }
+
+    const rows = data ?? [];
+    if (rows.length === 0) {
+      break;
+    }
+
+    const toPersist: LocalVisitedProvinceRecord[] = [];
+    for (const remoteProvince of rows) {
+      const localProvince = await localTravelStore.getVisitedProvinceByCode(
+        userId,
+        remoteProvince.province_code
+      );
+      if (
+        !localProvince ||
+        localProvince.sync_status === 'synced' ||
+        remoteProvince.version > localProvince.version
+      ) {
+        toPersist.push({
+          ...remoteProvince,
+          sync_status: 'synced',
+        });
+        receivedChanges = true;
+      }
+
+      if (!latestProvinceUpdatedAt || remoteProvince.updated_at > latestProvinceUpdatedAt) {
+        latestProvinceUpdatedAt = remoteProvince.updated_at;
+      }
+    }
+
+    await localTravelStore.upsertVisitedProvincesBatch(toPersist);
+
+    if (rows.length < SYNC_PULL_PAGE_SIZE) {
+      break;
+    }
+    provinceCursor = rows[rows.length - 1].updated_at;
+  }
+
+  if (latestProvinceUpdatedAt) {
+    await localTravelStore.setMetadata(
+      visitedProvincesPullCursorKey(userId),
+      latestProvinceUpdatedAt
+    );
+  }
+
   return receivedChanges;
 }
 
@@ -662,6 +832,7 @@ export async function syncTravelDataNow(userId?: string): Promise<void> {
       if (shouldInvalidate) {
         void queryClient.invalidateQueries({ queryKey: ['trips', resolvedUserId] });
         void queryClient.invalidateQueries({ queryKey: ['itinerary'] });
+        void queryClient.invalidateQueries({ queryKey: ['visited-provinces', resolvedUserId] });
         void queryClient.invalidateQueries({ queryKey: ['sync'] });
       }
     }

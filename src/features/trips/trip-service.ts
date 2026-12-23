@@ -71,9 +71,17 @@ export async function getTripLocal(
   return trip;
 }
 
+export interface TripGeoInput {
+  latitude?: number | null;
+  longitude?: number | null;
+  google_place_id?: string | null;
+  province_code?: string | null;
+}
+
 export async function createTripOfflineFirst(
   userId: string,
-  rawValues: TripFormValues
+  rawValues: TripFormValues,
+  geo?: TripGeoInput
 ): Promise<LocalTripRecord> {
   const values = tripFormSchema.parse(rawValues);
   const now = new Date().toISOString();
@@ -93,6 +101,10 @@ export async function createTripOfflineFirst(
     currency: values.currency,
     travelers_count: values.travelers_count,
     notes: values.notes || null,
+    latitude: geo?.latitude ?? null,
+    longitude: geo?.longitude ?? null,
+    google_place_id: geo?.google_place_id ?? null,
+    province_code: geo?.province_code ?? null,
     version: 1,
     deleted_at: null,
     created_at: now,
