@@ -81,6 +81,14 @@ export function OfflineStorageCard() {
             </ThemedText>
           </View>
         )}
+        {(diagnostics?.cachedAiPlansCount ?? 0) > 0 && (
+          <View style={[styles.pill, { backgroundColor: theme.pillMuted }]}>
+            <ThemedText style={[styles.pillText, { color: theme.text }]}>
+              {diagnostics?.cachedAiPlansCount} AI plan
+              {diagnostics?.cachedAiPlansCount === 1 ? '' : 's'}
+            </ThemedText>
+          </View>
+        )}
         {(diagnostics?.visitedProvincesCount ?? 0) > 0 && (
           <View style={[styles.pill, { backgroundColor: theme.pillMuted }]}>
             <ThemedText style={[styles.pillText, { color: theme.text }]}>

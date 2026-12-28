@@ -32,6 +32,7 @@ import { getTodayIsoDate, getTripTimingSummary } from '@/features/trips/date-uti
 import { useTripsQuery } from '@/features/trips/hooks/use-trips';
 import type { TripWithProgress } from '@/features/trips/trip-service';
 import { useTheme } from '@/hooks/use-theme';
+import { useAiStore } from '@/stores/ai-store';
 import { useAuthStore } from '@/stores/auth-store';
 import { useSyncStore } from '@/stores/sync-store';
 
@@ -54,6 +55,7 @@ export default function TripsDashboardScreen() {
   const searchQuery = useSyncStore((state) => state.searchQuery);
   const setDashboardFilter = useSyncStore((state) => state.setDashboardFilter);
   const setSearchQuery = useSyncStore((state) => state.setSearchQuery);
+  const openAiWithContext = useAiStore((state) => state.openAiWithContext);
 
   const todayIso = useMemo(() => getTodayIsoDate(), []);
 
@@ -200,6 +202,42 @@ export default function TripsDashboardScreen() {
             {featuredTrip && dashboardFilter === 'all' && !searchQuery.trim() && (
               <ActiveTripHero trip={featuredTrip} onPress={handleOpenTrip} />
             )}
+
+            {/* Gemini AI Travel Buddy Quick Banner */}
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                openAiWithContext({
+                  mode: featuredTrip ? 'itinerary' : 'destinations',
+                  tripId: featuredTrip?.id ?? null,
+                });
+                router.push('/(tabs)/assistant');
+              }}
+              style={({ pressed }) => [
+                styles.aiShortcutCard,
+                {
+                  backgroundColor: theme.surfaceCard,
+                  borderColor: `${theme.primary}38`,
+                  opacity: pressed ? 0.88 : 1,
+                },
+              ]}>
+              <View style={[styles.aiShortcutIcon, { backgroundColor: `${theme.primary}18` }]}>
+                <Ionicons name="sparkles" size={18} color={theme.primary} />
+              </View>
+              <View style={styles.aiShortcutTextCol}>
+                <ThemedText numberOfLines={1} style={[styles.aiShortcutTitle, { color: theme.text }]}>
+                  Plan with Gemini AI Buddy
+                </ThemedText>
+                <ThemedText
+                  numberOfLines={1}
+                  style={[styles.aiShortcutSub, { color: theme.textSecondary }]}>
+                  {featuredTrip
+                    ? `Generate stops or audit budget for ${featuredTrip.destination}`
+                    : 'Build day-by-day itineraries, destination picks & budgets'}
+                </ThemedText>
+              </View>
+              <Ionicons name="chevron-forward" size={17} color={theme.primary} />
+            </Pressable>
 
             {/* Search bar when user has 3+ trips */}
             {allTrips.length >= 3 && (
@@ -468,6 +506,36 @@ const styles = StyleSheet.create({
   boardCount: {
     fontSize: 12,
     fontWeight: '600',
+  },
+  aiShortcutCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    borderWidth: 1,
+    borderRadius: 18,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  aiShortcutIcon: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  aiShortcutTextCol: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
+  },
+  aiShortcutTitle: {
+    fontSize: 14,
+    fontWeight: '800',
+  },
+  aiShortcutSub: {
+    fontSize: 12,
+    fontWeight: '500',
   },
   gridRow: {
     gap: Spacing.three,

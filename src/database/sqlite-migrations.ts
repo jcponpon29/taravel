@@ -1,4 +1,4 @@
-export const CURRENT_SQLITE_SCHEMA_VERSION = 4;
+export const CURRENT_SQLITE_SCHEMA_VERSION = 5;
 
 export interface SqliteMigratorDb {
   execAsync(source: string): Promise<void>;
@@ -351,6 +351,60 @@ export async function runSqliteMigrations(db: SqliteMigratorDb): Promise<number>
       PRAGMA user_version = 4;
     `);
     currentVersion = 4;
+  }
+
+  if (currentVersion < 5) {
+    // Sprint 7: Offline-readable Gemini AI chat history & saved AI itineraries/recommendations/budgets
+    await db.execAsync(`
+      CREATE TABLE IF NOT EXISTS local_ai_conversations (
+        id TEXT PRIMARY KEY NOT NULL,
+        user_id TEXT NOT NULL,
+        trip_id TEXT,
+        title TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS local_ai_conversations_user_updated_idx
+        ON local_ai_conversations (user_id, updated_at DESC);
+
+      CREATE TABLE IF NOT EXISTS local_ai_messages (
+        id TEXT PRIMARY KEY NOT NULL,
+        conversation_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        role TEXT NOT NULL,
+        content TEXT NOT NULL,
+        quick_replies_json TEXT,
+        suggested_action_json TEXT,
+        model TEXT,
+        cached INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS local_ai_messages_conv_created_idx
+        ON local_ai_messages (conversation_id, created_at ASC);
+
+      CREATE TABLE IF NOT EXISTS local_ai_saved_plans (
+        id TEXT PRIMARY KEY NOT NULL,
+        user_id TEXT NOT NULL,
+        trip_id TEXT,
+        plan_type TEXT NOT NULL,
+        title TEXT NOT NULL,
+        destination TEXT,
+        currency TEXT NOT NULL DEFAULT 'PHP',
+        payload_json TEXT NOT NULL,
+        model TEXT,
+        cached INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS local_ai_saved_plans_user_type_idx
+        ON local_ai_saved_plans (user_id, plan_type, updated_at DESC);
+
+      PRAGMA user_version = 5;
+    `);
+    currentVersion = 5;
   }
 
   return currentVersion;

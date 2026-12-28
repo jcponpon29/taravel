@@ -1,4 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
+import { router } from 'expo-router';
 import { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
@@ -50,6 +51,7 @@ import {
 import { SyncStatusPill } from '@/features/trips/components/sync-status-pill';
 import { useTripsQuery } from '@/features/trips/hooks/use-trips';
 import { useTheme } from '@/hooks/use-theme';
+import { useAiStore } from '@/stores/ai-store';
 import {
   DEFAULT_PH_CENTER,
   useExploreStore,
@@ -69,6 +71,7 @@ const EXPLORE_SUB_TABS: readonly {
 export default function ExploreScreen() {
   const theme = useTheme();
   const safeAreaInsets = useSafeAreaInsets();
+  const openAiWithContext = useAiStore((state) => state.openAiWithContext);
 
   const activeTab = useExploreStore((state) => state.activeTab);
   const setActiveTab = useExploreStore((state) => state.setActiveTab);
@@ -504,6 +507,37 @@ export default function ExploreScreen() {
                 onZoomChange={(nextZoom) => focusCamera(cameraCenter, nextZoom)}
               />
 
+              {/* AI Destination Scout Shortcut */}
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  openAiWithContext({ mode: 'destinations' });
+                  router.push('/(tabs)/assistant');
+                }}
+                style={({ pressed }) => [
+                  styles.aiScoutBanner,
+                  {
+                    backgroundColor: theme.surfaceCard,
+                    borderColor: `${theme.primary}38`,
+                    opacity: pressed ? 0.88 : 1,
+                  },
+                ]}>
+                <View style={[styles.aiScoutIcon, { backgroundColor: `${theme.primary}16` }]}>
+                  <Ionicons name="sparkles" size={16} color={theme.primary} />
+                </View>
+                <View style={styles.aiScoutTextCol}>
+                  <ThemedText numberOfLines={1} style={[styles.aiScoutTitle, { color: theme.text }]}>
+                    Not sure where to go next?
+                  </ThemedText>
+                  <ThemedText
+                    numberOfLines={1}
+                    style={[styles.aiScoutSub, { color: theme.textSecondary }]}>
+                    Ask Gemini AI for matched destinations based on your vibe & budget
+                  </ThemedText>
+                </View>
+                <Ionicons name="chevron-forward" size={16} color={theme.primary} />
+              </Pressable>
+
               {/* Source & Result Summary Strip */}
               <View style={styles.resultsHeaderRow}>
                 <ThemedText style={[styles.resultsTitle, { color: theme.text }]}>
@@ -775,6 +809,36 @@ const styles = StyleSheet.create({
   resultsTitle: {
     fontSize: 16,
     fontWeight: '800',
+  },
+  aiScoutBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    borderWidth: 1,
+    borderRadius: 16,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+  },
+  aiScoutIcon: {
+    width: 34,
+    height: 34,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  aiScoutTextCol: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
+  },
+  aiScoutTitle: {
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  aiScoutSub: {
+    fontSize: 11,
+    fontWeight: '500',
   },
   sourcePill: {
     flexDirection: 'row',

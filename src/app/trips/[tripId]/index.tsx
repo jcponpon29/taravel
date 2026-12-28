@@ -86,6 +86,7 @@ import {
 } from '@/features/trips/hooks/use-trips';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useTheme } from '@/hooks/use-theme';
+import { useAiStore } from '@/stores/ai-store';
 import { useSyncStore } from '@/stores/sync-store';
 import type { ExpenseCategory, ItineraryItem } from '@/types/database';
 
@@ -101,6 +102,7 @@ export default function TripDashboardScreen() {
   const tripId = typeof params.tripId === 'string' ? params.tripId : '';
 
   const isSyncing = useSyncStore((state) => state.isSyncing);
+  const openAiWithContext = useAiStore((state) => state.openAiWithContext);
   const tripQuery = useTripQuery(tripId);
   const itineraryQuery = useTripItineraryQuery(tripId);
   const expenseBundleQuery = useTripExpenseBundleQuery(tripId);
@@ -721,6 +723,35 @@ export default function TripDashboardScreen() {
                   </ThemedText>
                 </Pressable>
               </View>
+
+              {/* Gemini AI Trip Assistant Bar */}
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  openAiWithContext({
+                    mode: activeSection === 'expenses' ? 'budget' : 'itinerary',
+                    tripId: trip.id,
+                  });
+                  router.push('/(tabs)/assistant');
+                }}
+                style={({ pressed }) => [
+                  styles.aiTripBar,
+                  {
+                    backgroundColor: `${accentColor}12`,
+                    borderColor: `${accentColor}30`,
+                    opacity: pressed ? 0.85 : 1,
+                  },
+                ]}>
+                <Ionicons name="sparkles" size={15} color={accentColor} />
+                <ThemedText
+                  numberOfLines={1}
+                  style={[styles.aiTripBarText, { color: theme.text }]}>
+                  {activeSection === 'expenses'
+                    ? 'Ask Gemini AI to optimize this trip budget'
+                    : 'Generate AI day-by-day stops for this trip'}
+                </ThemedText>
+                <Ionicons name="chevron-forward" size={15} color={accentColor} />
+              </Pressable>
             </View>
 
             {/* Primary Trip Workspace Switcher: Itinerary | Expenses */}
@@ -1287,6 +1318,21 @@ const styles = StyleSheet.create({
   },
   quickActionText: {
     fontSize: 13,
+    fontWeight: '700',
+  },
+  aiTripBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    borderWidth: 1,
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  aiTripBarText: {
+    flex: 1,
+    minWidth: 0,
+    fontSize: 12,
     fontWeight: '700',
   },
   workspaceTabs: {
