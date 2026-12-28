@@ -452,7 +452,7 @@ describe('Sprint 6: SQLite v4, PowerSync Sync Streams & High-Concurrency Backend
 
     const finalVersion = await runSqliteMigrations(fakeDb);
     assert.equal(finalVersion, CURRENT_SQLITE_SCHEMA_VERSION);
-    assert.equal(finalVersion, 4);
+    assert.ok(finalVersion >= 4);
     assert.ok(executedSql.some((s) => s.includes('CREATE TABLE IF NOT EXISTS local_trip_budgets')));
     assert.ok(
       executedSql.some((s) => s.includes('CREATE TABLE IF NOT EXISTS local_trip_participants'))
@@ -466,7 +466,7 @@ describe('Sprint 6: SQLite v4, PowerSync Sync Streams & High-Concurrency Backend
 
     const countBefore = executedSql.length;
     const rerunVersion = await runSqliteMigrations(fakeDb);
-    assert.equal(rerunVersion, 4);
+    assert.equal(rerunVersion, CURRENT_SQLITE_SCHEMA_VERSION);
     assert.equal(executedSql.length, countBefore + 1);
   });
 

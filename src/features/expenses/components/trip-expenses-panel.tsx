@@ -1,4 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
+import { router } from 'expo-router';
 import { useMemo, useState } from 'react';
 import {
   Alert,
@@ -39,6 +40,7 @@ import {
 import { formatShortDate } from '@/features/trips/date-utils';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useTheme } from '@/hooks/use-theme';
+import { useAiStore } from '@/stores/ai-store';
 import type { ExpenseCategory, Trip } from '@/types/database';
 
 type ExpenseSubTab = 'ledger' | 'categories' | 'balances';
@@ -88,6 +90,7 @@ export function TripExpensesPanel({
   const theme = useTheme();
   const scheme = useColorScheme();
   const isDark = scheme === 'dark';
+  const openAiWithContext = useAiStore((state) => state.openAiWithContext);
 
   const [subTab, setSubTab] = useState<ExpenseSubTab>('ledger');
   const [searchQuery, setSearchQuery] = useState('');
@@ -394,6 +397,32 @@ export function TripExpensesPanel({
               </ThemedText>
             </Pressable>
           </View>
+
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              openAiWithContext({
+                mode: 'budget',
+                tripId: trip.id,
+              });
+              router.push('/(tabs)/assistant');
+            }}
+            style={({ pressed }) => [
+              styles.aiCoachBtn,
+              {
+                backgroundColor: `${accentColor}12`,
+                borderColor: `${accentColor}30`,
+                opacity: pressed ? 0.85 : 1,
+              },
+            ]}>
+            <Ionicons name="sparkles" size={14} color={accentColor} />
+            <ThemedText
+              numberOfLines={1}
+              style={[styles.aiCoachBtnText, { color: accentColor }]}>
+              AI Budget Coach & Smart Caps
+            </ThemedText>
+            <Ionicons name="chevron-forward" size={14} color={accentColor} />
+          </Pressable>
         </View>
       </View>
 
@@ -1150,6 +1179,21 @@ const styles = StyleSheet.create({
   actionSecondaryText: {
     fontSize: 13,
     fontWeight: '700',
+  },
+  aiCoachBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    borderWidth: 1,
+    borderRadius: 999,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+  },
+  aiCoachBtnText: {
+    fontSize: 13,
+    fontWeight: '800',
+    flexShrink: 1,
   },
   subTabBar: {
     flexDirection: 'row',

@@ -15,6 +15,7 @@ import { isAuthCallbackUrl } from '@/features/auth/oauth-callback';
 import { profileQueryKey } from '@/features/profile/hooks/use-profile';
 import { queryClient } from '@/services/query-client';
 import { supabase } from '@/services/supabase';
+import { useAiStore } from '@/stores/ai-store';
 import { useAuthStore } from '@/stores/auth-store';
 import { useSyncStore } from '@/stores/sync-store';
 
@@ -57,6 +58,7 @@ export function useAuthBootstrap(): void {
         setPasswordRecovery(false);
         void stopPowerSync({ clearLocal: true });
         useSyncStore.getState().reset();
+        useAiStore.getState().reset();
         queryClient.clear();
       }
     });

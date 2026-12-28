@@ -87,6 +87,45 @@ export interface LocalOfflineMapPackRecord {
   updated_at: string;
 }
 
+export type LocalAiPlanType = 'itinerary' | 'destinations' | 'budget';
+
+export interface LocalAiConversationRecord {
+  id: string;
+  user_id: string;
+  trip_id: string | null;
+  title: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface LocalAiMessageRecord {
+  id: string;
+  conversation_id: string;
+  user_id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  quick_replies_json: string | null;
+  suggested_action_json: string | null;
+  model: string | null;
+  cached: boolean;
+  created_at: string;
+}
+
+export interface LocalAiSavedPlanRecord {
+  id: string;
+  user_id: string;
+  trip_id: string | null;
+  plan_type: LocalAiPlanType;
+  title: string;
+  destination: string | null;
+  currency: string;
+  payload_json: string;
+  model: string | null;
+  cached: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface EnqueueOutboxInput {
   id: string;
   user_id: string;
@@ -114,6 +153,7 @@ export interface LocalStorageDiagnostics {
   offlineMapPacksCount: number;
   offlineMapBytes: number;
   cachedExpensesCount: number;
+  cachedAiPlansCount: number;
 }
 
 interface SqliteDbLike extends SqliteMigratorDb {
@@ -248,6 +288,14 @@ export interface LocalTravelStore {
   getExpenseSettlement(settlementId: string): Promise<LocalExpenseSettlementRecord | null>;
   upsertExpenseSettlement(record: LocalExpenseSettlementRecord): Promise<void>;
   upsertExpenseSettlementsBatch(records: readonly LocalExpenseSettlementRecord[]): Promise<void>;
+  listAiConversations(userId: string): Promise<LocalAiConversationRecord[]>;
+  upsertAiConversation(record: LocalAiConversationRecord): Promise<void>;
+  deleteAiConversation(userId: string, conversationId: string): Promise<void>;
+  listAiMessages(conversationId: string): Promise<LocalAiMessageRecord[]>;
+  appendAiMessage(record: LocalAiMessageRecord): Promise<void>;
+  listAiSavedPlans(userId: string, planType?: LocalAiPlanType): Promise<LocalAiSavedPlanRecord[]>;
+  upsertAiSavedPlan(record: LocalAiSavedPlanRecord): Promise<void>;
+  deleteAiSavedPlan(userId: string, planId: string): Promise<void>;
   getStorageDiagnostics(userId: string): Promise<LocalStorageDiagnostics>;
 }
 
@@ -1465,6 +1513,174 @@ class SqliteLocalTravelStore implements LocalTravelStore {
     });
   }
 
+  async listAiConversations(userId: string): Promise<LocalAiConversationRecord[]> {
+    const db = await getSqliteDb();
+    const rows = await db.getAllAsync<LocalAiConversationRecord>(
+      `SELECT * FROM local_ai_conversations
+       WHERE user_id = ?
+       ORDER BY updated_at DESC
+       LIMIT 40`,
+      userId
+    );
+    return rows.map((row) => ({
+      ...row,
+      trip_id: row.trip_id ?? null,
+    }));
+  }
+
+  async upsertAiConversation(record: LocalAiConversationRecord): Promise<void> {
+    const db = await getSqliteDb();
+    await sqliteWriteQueue.run(() =>
+      db.runAsync(
+        `INSERT INTO local_ai_conversations (
+          id, user_id, trip_id, title, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          trip_id = excluded.trip_id,
+          title = excluded.title,
+          updated_at = excluded.updated_at`,
+        record.id,
+        record.user_id,
+        record.trip_id,
+        record.title,
+        record.created_at,
+        record.updated_at
+      )
+    );
+  }
+
+  async deleteAiConversation(userId: string, conversationId: string): Promise<void> {
+    const db = await getSqliteDb();
+    await sqliteWriteQueue.runTransaction(db, async () => {
+      await db.runAsync(
+        `DELETE FROM local_ai_messages WHERE conversation_id = ? AND user_id = ?`,
+        conversationId,
+        userId
+      );
+      await db.runAsync(
+        `DELETE FROM local_ai_conversations WHERE id = ? AND user_id = ?`,
+        conversationId,
+        userId
+      );
+    });
+  }
+
+  async listAiMessages(conversationId: string): Promise<LocalAiMessageRecord[]> {
+    const db = await getSqliteDb();
+    const rows = await db.getAllAsync<Omit<LocalAiMessageRecord, 'cached'> & { cached: number }>(
+      `SELECT * FROM local_ai_messages
+       WHERE conversation_id = ?
+       ORDER BY created_at ASC
+       LIMIT 120`,
+      conversationId
+    );
+    return rows.map((row) => ({
+      ...row,
+      quick_replies_json: row.quick_replies_json ?? null,
+      suggested_action_json: row.suggested_action_json ?? null,
+      model: row.model ?? null,
+      cached: Boolean(row.cached),
+    }));
+  }
+
+  async appendAiMessage(record: LocalAiMessageRecord): Promise<void> {
+    const db = await getSqliteDb();
+    await sqliteWriteQueue.run(() =>
+      db.runAsync(
+        `INSERT INTO local_ai_messages (
+          id, conversation_id, user_id, role, content,
+          quick_replies_json, suggested_action_json, model, cached, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          content = excluded.content,
+          quick_replies_json = excluded.quick_replies_json,
+          suggested_action_json = excluded.suggested_action_json,
+          model = excluded.model,
+          cached = excluded.cached`,
+        record.id,
+        record.conversation_id,
+        record.user_id,
+        record.role,
+        record.content,
+        record.quick_replies_json,
+        record.suggested_action_json,
+        record.model,
+        record.cached ? 1 : 0,
+        record.created_at
+      )
+    );
+  }
+
+  async listAiSavedPlans(
+    userId: string,
+    planType?: LocalAiPlanType
+  ): Promise<LocalAiSavedPlanRecord[]> {
+    const db = await getSqliteDb();
+    const rows = planType
+      ? await db.getAllAsync<Omit<LocalAiSavedPlanRecord, 'cached'> & { cached: number }>(
+          `SELECT * FROM local_ai_saved_plans
+           WHERE user_id = ? AND plan_type = ?
+           ORDER BY updated_at DESC
+           LIMIT 30`,
+          userId,
+          planType
+        )
+      : await db.getAllAsync<Omit<LocalAiSavedPlanRecord, 'cached'> & { cached: number }>(
+          `SELECT * FROM local_ai_saved_plans
+           WHERE user_id = ?
+           ORDER BY updated_at DESC
+           LIMIT 50`,
+          userId
+        );
+    return rows.map((row) => ({
+      ...row,
+      trip_id: row.trip_id ?? null,
+      destination: row.destination ?? null,
+      model: row.model ?? null,
+      cached: Boolean(row.cached),
+    }));
+  }
+
+  async upsertAiSavedPlan(record: LocalAiSavedPlanRecord): Promise<void> {
+    const db = await getSqliteDb();
+    await sqliteWriteQueue.run(() =>
+      db.runAsync(
+        `INSERT INTO local_ai_saved_plans (
+          id, user_id, trip_id, plan_type, title, destination,
+          currency, payload_json, model, cached, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          trip_id = excluded.trip_id,
+          title = excluded.title,
+          destination = excluded.destination,
+          currency = excluded.currency,
+          payload_json = excluded.payload_json,
+          model = excluded.model,
+          cached = excluded.cached,
+          updated_at = excluded.updated_at`,
+        record.id,
+        record.user_id,
+        record.trip_id,
+        record.plan_type,
+        record.title,
+        record.destination,
+        record.currency,
+        record.payload_json,
+        record.model,
+        record.cached ? 1 : 0,
+        record.created_at,
+        record.updated_at
+      )
+    );
+  }
+
+  async deleteAiSavedPlan(userId: string, planId: string): Promise<void> {
+    const db = await getSqliteDb();
+    await sqliteWriteQueue.run(() =>
+      db.runAsync(`DELETE FROM local_ai_saved_plans WHERE id = ? AND user_id = ?`, planId, userId)
+    );
+  }
+
   async getStorageDiagnostics(userId: string): Promise<LocalStorageDiagnostics> {
     const db = await getSqliteDb();
     const [
@@ -1476,6 +1692,7 @@ class SqliteLocalTravelStore implements LocalTravelStore {
       provincesRow,
       mapPacksRow,
       expensesRow,
+      aiPlansRow,
       journalRow,
     ] = await Promise.all([
       db.getFirstAsync<{ cnt: number }>(
@@ -1527,6 +1744,10 @@ class SqliteLocalTravelStore implements LocalTravelStore {
         userId,
         userId
       ),
+      db.getFirstAsync<{ cnt: number }>(
+        `SELECT count(*) AS cnt FROM local_ai_saved_plans WHERE user_id = ?`,
+        userId
+      ),
       db.getFirstAsync<{ journal_mode: string }>('PRAGMA journal_mode;'),
     ]);
 
@@ -1543,6 +1764,7 @@ class SqliteLocalTravelStore implements LocalTravelStore {
       offlineMapPacksCount: Number(mapPacksRow?.cnt ?? 0),
       offlineMapBytes: Number(mapPacksRow?.total_bytes ?? 0),
       cachedExpensesCount: Number(expensesRow?.cnt ?? 0),
+      cachedAiPlansCount: Number(aiPlansRow?.cnt ?? 0),
     };
   }
 }
@@ -1566,6 +1788,9 @@ interface WebStoreSnapshot {
   tripParticipants: Record<string, LocalTripParticipantRecord>;
   tripExpenses: Record<string, LocalTripExpenseRecord>;
   expenseSettlements: Record<string, LocalExpenseSettlementRecord>;
+  aiConversations: Record<string, LocalAiConversationRecord>;
+  aiMessages: Record<string, LocalAiMessageRecord>;
+  aiSavedPlans: Record<string, LocalAiSavedPlanRecord>;
   metadata: Record<string, string>;
 }
 
@@ -1583,6 +1808,9 @@ function emptyWebSnapshot(): WebStoreSnapshot {
     tripParticipants: {},
     tripExpenses: {},
     expenseSettlements: {},
+    aiConversations: {},
+    aiMessages: {},
+    aiSavedPlans: {},
     metadata: {},
   };
 }
@@ -1614,6 +1842,9 @@ class WebLocalTravelStore implements LocalTravelStore {
             tripParticipants: parsed.tripParticipants ?? {},
             tripExpenses: parsed.tripExpenses ?? {},
             expenseSettlements: parsed.expenseSettlements ?? {},
+            aiConversations: parsed.aiConversations ?? {},
+            aiMessages: parsed.aiMessages ?? {},
+            aiSavedPlans: parsed.aiSavedPlans ?? {},
             metadata: parsed.metadata ?? {},
           };
           return this.memory;
@@ -2206,6 +2437,72 @@ class WebLocalTravelStore implements LocalTravelStore {
     this.persist();
   }
 
+  async listAiConversations(userId: string): Promise<LocalAiConversationRecord[]> {
+    const snap = this.load();
+    return Object.values(snap.aiConversations)
+      .filter((entry) => entry.user_id === userId)
+      .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+      .slice(0, 40);
+  }
+
+  async upsertAiConversation(record: LocalAiConversationRecord): Promise<void> {
+    const snap = this.load();
+    snap.aiConversations[record.id] = record;
+    this.persist();
+  }
+
+  async deleteAiConversation(userId: string, conversationId: string): Promise<void> {
+    const snap = this.load();
+    if (snap.aiConversations[conversationId]?.user_id === userId) {
+      delete snap.aiConversations[conversationId];
+    }
+    for (const [id, msg] of Object.entries(snap.aiMessages)) {
+      if (msg.conversation_id === conversationId && msg.user_id === userId) {
+        delete snap.aiMessages[id];
+      }
+    }
+    this.persist();
+  }
+
+  async listAiMessages(conversationId: string): Promise<LocalAiMessageRecord[]> {
+    const snap = this.load();
+    return Object.values(snap.aiMessages)
+      .filter((entry) => entry.conversation_id === conversationId)
+      .sort((a, b) => a.created_at.localeCompare(b.created_at))
+      .slice(-120);
+  }
+
+  async appendAiMessage(record: LocalAiMessageRecord): Promise<void> {
+    const snap = this.load();
+    snap.aiMessages[record.id] = record;
+    this.persist();
+  }
+
+  async listAiSavedPlans(
+    userId: string,
+    planType?: LocalAiPlanType
+  ): Promise<LocalAiSavedPlanRecord[]> {
+    const snap = this.load();
+    return Object.values(snap.aiSavedPlans)
+      .filter((entry) => entry.user_id === userId && (!planType || entry.plan_type === planType))
+      .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+      .slice(0, 50);
+  }
+
+  async upsertAiSavedPlan(record: LocalAiSavedPlanRecord): Promise<void> {
+    const snap = this.load();
+    snap.aiSavedPlans[record.id] = record;
+    this.persist();
+  }
+
+  async deleteAiSavedPlan(userId: string, planId: string): Promise<void> {
+    const snap = this.load();
+    if (snap.aiSavedPlans[planId]?.user_id === userId) {
+      delete snap.aiSavedPlans[planId];
+      this.persist();
+    }
+  }
+
   async getStorageDiagnostics(userId: string): Promise<LocalStorageDiagnostics> {
     const snap = this.load();
     const trips = await this.listTrips(userId);
@@ -2224,6 +2521,7 @@ class WebLocalTravelStore implements LocalTravelStore {
     const expenses = Object.values(snap.tripExpenses).filter(
       (entry) => activeTripIds.has(entry.trip_id) && !entry.deleted_at
     );
+    const aiPlans = Object.values(snap.aiSavedPlans).filter((entry) => entry.user_id === userId);
 
     return {
       engine: 'web-storage',
@@ -2238,6 +2536,7 @@ class WebLocalTravelStore implements LocalTravelStore {
       offlineMapPacksCount: readyMapPacks.length,
       offlineMapBytes: readyMapPacks.reduce((sum, pack) => sum + (pack.size_bytes || 0), 0),
       cachedExpensesCount: expenses.length,
+      cachedAiPlansCount: aiPlans.length,
     };
   }
 }
